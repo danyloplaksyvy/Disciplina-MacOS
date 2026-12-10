@@ -145,5 +145,28 @@ struct StoreTests {
         repo.failFetch = false; store.reload()
         #expect(store.errorMessage == nil)
     }
+
+    @Test func deletionFeedbackExpiryKeepsBothUndoEntries() async throws {
+        let repo = MemoryRepository()
+        let store = TaskStore(service: TaskService(repository: repo), deletionFeedbackDuration: .milliseconds(20))
+        #expect(store.create(title: "First")); #expect(store.create(title: "Second"))
+        let first = try #require(store.items.first { $0.title == "First" })
+        let second = try #require(store.items.first { $0.title == "Second" })
+        #expect(store.delete(id: first.id))
+        let firstFeedback = store.deletionFeedback?.id
+        #expect(store.delete(id: second.id))
+        #expect(store.deletionFeedback?.id != firstFeedback && store.canUndoFeedback)
+        #expect(store.deletionFeedback?.message.contains("Second") == true)
+        let deadline = ContinuousClock.now + .seconds(10)
+        while store.deletionFeedback != nil && ContinuousClock.now < deadline {
+            try await Task.sleep(for: .milliseconds(10))
+        }
+        #expect(store.deletionFeedback == nil && store.canUndoDeletion)
+        store.undoDelete()
+        #expect(store.items.map(\.id) == [second.id])
+        #expect(store.deletionFeedback?.message.contains("Restored") == true && !store.canUndoFeedback)
+        store.undoDelete()
+        #expect(Set(store.items.map(\.id)) == [first.id, second.id])
+    }
 }
 

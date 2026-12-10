@@ -28,6 +28,9 @@ final class AppCoordinator: NSObject, NSApplicationDelegate {
     func applicationDidFinishLaunching(_ notification: Notification) {
         Self.startServices?()
         if !quietLaunch { Self.showMain?() }
+        #if DEBUG || SEARCH_PROFILING
+        ScrollBenchmark.startIfRequested()
+        #endif
     }
 
     func applicationShouldTerminateAfterLastWindowClosed(_ sender: NSApplication) -> Bool { false }
@@ -52,10 +55,8 @@ final class TaskWindow: NSWindow {
 
     func findTasks() {
         guard isKeyWindow, attachedSheet == nil else { return }
-        NotificationCenter.default.post(name: .focusTaskSearch, object: nil)
-        contentView?.layoutSubtreeIfNeeded()
         protectsSearchEditor = true
-        taskSearch?.requestFocus()
+        NotificationCenter.default.post(name: .focusTaskSearch, object: nil)
     }
 
     override func performKeyEquivalent(with event: NSEvent) -> Bool {

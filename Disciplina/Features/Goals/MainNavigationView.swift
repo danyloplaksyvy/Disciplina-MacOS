@@ -1,4 +1,5 @@
 import SwiftUI
+import Observation
 
 struct MainNavigationView: View {
     let store: TaskStore
@@ -6,7 +7,9 @@ struct MainNavigationView: View {
     private enum Destination: String, CaseIterable { case tasks = "Tasks", goals = "Goals", activity = "Activity" }
     @State private var destination: Destination = .tasks
     @State private var visibility: NavigationSplitViewVisibility = .all
-    @State private var manuallyHidden = false
+    @State private var compact = false
+    @State private var wideSidebarVisible = true
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
     var body: some View {
         GeometryReader { geometry in
             NavigationSplitView(columnVisibility: $visibility) {
@@ -21,49 +24,54 @@ struct MainNavigationView: View {
                     }
                     Button(action: openSettings) { Label("Settings", systemImage: "gearshape").frame(maxWidth: .infinity, alignment: .leading).padding(.vertical, 5).contentShape(Rectangle()) }.buttonStyle(.plain)
                 }.navigationSplitViewColumnWidth(min: 200, ideal: 220, max: 220)
+                    .toolbar(removing: .sidebarToggle)
             } detail: {
                 VStack(spacing: 0) {
-                    if visibility == .detailOnly {
-                        HStack {
-                            Menu(destination.rawValue) {
-                                Button("Tasks") { navigate(.tasks) }
-                                Button("Goals") { navigate(.goals) }
-                                Button("Activity") { navigate(.activity) }
-                                Divider(); Button("Settings", action: openSettings)
-                            }.accessibilityIdentifier("compact-navigation")
-                            Spacer()
-                        }.padding(.horizontal, 24).padding(.top, 8)
-                    }
-                    if let notice = store.notice {
-                        HStack {
-                            Text(notice).font(.callout).foregroundStyle(.secondary)
-                            Spacer()
-                            Button { store.notice = nil } label: { Image(systemName: "xmark") }.buttonStyle(.plain).accessibilityLabel("Dismiss status message")
-                        }.padding(.horizontal, 24).padding(.top, 8)
-                    }
                     DeletionNoticeView(store: store).padding(.horizontal, 24)
                     // Each destination keeps its SwiftUI state in a retained native host.
                     // Native hiding also removes embedded scroll views from hit testing.
                     ZStack {
-                        RetainedDestination(isVisible: destination == .tasks) {
-                            MainTaskWindowView(store: store, openSettings: openSettings).tint(Theme.accent)
+                        RetainedDestination(isVisible: destination == .tasks) { _ in
+                            MainTaskWindowView(store: store).tint(Theme.accent)
                         }
-                        RetainedDestination(isVisible: destination == .activity) {
-                            ActivityView(store: store, isVisible: destination == .activity).tint(Theme.accent)
+                        RetainedDestination(isVisible: destination == .activity) { isVisible in
+                            ActivityView(store: store, isVisible: isVisible).tint(Theme.accent)
                         }
-                        RetainedDestination(isVisible: destination == .goals) {
+                        RetainedDestination(isVisible: destination == .goals) { _ in
                             GoalsView(store: store).tint(Theme.accent)
                         }
                     }
                 }.frame(minWidth: 0, maxWidth: .infinity, maxHeight: .infinity)
             }.navigationSplitViewStyle(.balanced)
-                .onChange(of: geometry.size.width, initial: true) { _, width in
-                    visibility = width < 1000 || manuallyHidden ? .detailOnly : .all
+                .toolbar {
+                    ToolbarItemGroup(placement: .navigation) {
+                        if !compact {
+                            Button(action: toggleSidebar) {
+                                Label(visibility == .detailOnly ? "Open Sidebar" : "Hide Sidebar", systemImage: "sidebar.left")
+                            }.accessibilityIdentifier("sidebar-toggle")
+                        }
+                        if visibility == .detailOnly {
+                            Menu(destination.rawValue) {
+                                ForEach(Destination.allCases, id: \.self) { value in
+                                    Button(value.rawValue) { navigate(value) }
+                                }
+                                Divider()
+                                Button("Settings", action: openSettings)
+                            }.accessibilityIdentifier("compact-navigation")
+                        }
+                    }
                 }
-                .onChange(of: visibility) { _, value in
-                    if geometry.size.width >= 1000 { manuallyHidden = value == .detailOnly }
-                    else if value != .detailOnly { visibility = .detailOnly }
+                .onChange(of: geometry.size.width < 1000, initial: true) { _, isCompact in
+                    var transaction = Transaction(animation: nil)
+                    transaction.disablesAnimations = true
+                    withTransaction(transaction) {
+                        compact = isCompact
+                        visibility = isCompact || !wideSidebarVisible ? .detailOnly : .all
+                    }
                 }
+                #if DEBUG || SEARCH_PROFILING
+                .onReceive(NotificationCenter.default.publisher(for: .benchmarkOpenGoal)) { _ in navigate(.goals) }
+                #endif
                 .onReceive(NotificationCenter.default.publisher(for: .focusTaskSearch)) { _ in
                     if destination != .tasks {
                         navigate(.tasks)
@@ -77,6 +85,13 @@ struct MainNavigationView: View {
                 }
         }.frame(minWidth: 760, minHeight: 400).tint(Theme.accent)
     }
+    private func toggleSidebar() {
+        wideSidebarVisible = visibility == .detailOnly
+        var transaction = Transaction(animation: reduceMotion ? nil : .default)
+        transaction.disablesAnimations = reduceMotion
+        withTransaction(transaction) { visibility = wideSidebarVisible ? .all : .detailOnly }
+    }
+
     private func navigate(_ value: Destination) {
         NSApp.keyWindow?.makeFirstResponder(nil)
         destination = value
@@ -85,19 +100,31 @@ struct MainNavigationView: View {
 
 /// Opacity alone leaves AppKit-backed descendants participating in native events.
 /// Keep the host and its state alive, but hide the entire native subtree.
-struct RetainedDestination<Content: View>: NSViewRepresentable {
+private struct RetainedDestination<Content: View>: NSViewRepresentable {
     let isVisible: Bool
-    @ViewBuilder var content: () -> Content
+    @ViewBuilder var content: (Bool) -> Content
 
-    func makeNSView(context: Context) -> NSHostingView<Content> {
-        let view = NSHostingView(rootView: content())
+    @MainActor @Observable final class Visibility {
+        var isVisible: Bool
+        init(_ isVisible: Bool) { self.isVisible = isVisible }
+    }
+
+    struct Root: View {
+        let visibility: Visibility
+        let content: (Bool) -> Content
+        var body: some View { content(visibility.isVisible) }
+    }
+
+    func makeNSView(context: Context) -> NSHostingView<Root> {
+        let view = NSHostingView(rootView: Root(visibility: Visibility(isVisible), content: content))
         view.sizingOptions = []
         view.isHidden = !isVisible
         return view
     }
 
-    func updateNSView(_ view: NSHostingView<Content>, context: Context) {
-        view.rootView = content()
+    func updateNSView(_ view: NSHostingView<Root>, context: Context) {
+        guard view.rootView.visibility.isVisible != isVisible else { return }
         view.isHidden = !isVisible
+        view.rootView.visibility.isVisible = isVisible
     }
 }

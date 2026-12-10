@@ -60,24 +60,42 @@ import Testing
         clock.advance(2); try timer.pause()
         #expect(repo.sessions[0].accumulatedMilliseconds == 7000)
     }
-    @Test func wallClockChangesInterruptAtTrustedCheckpoint() throws {
+    @Test func wallClockChangesReanchorWithoutStopping() throws {
         let (repo, clock, timer, a, _) = try fixture()
         try timer.start(taskID: a)
-        clock.advance(5); clock.date += 36000; timer.tick()
-        clock.advance(3); clock.date -= 72000; try timer.pause()
-        #expect(repo.sessions[0].accumulatedMilliseconds == 0)
-        #expect(repo.sessions[0].endReason == .interrupted && timer.running == nil)
+        clock.advance(2); clock.date += 36000; timer.tick()
+        #expect(repo.sessions[0].accumulatedMilliseconds == 2000)
+        #expect(timer.running?.id == repo.sessions[0].id)
+        clock.advance(3); clock.date -= 72000; timer.timeEnvironmentChanged()
+        #expect(timer.running?.id == repo.sessions[0].id)
+        clock.advance(1); try timer.pause()
+        #expect(repo.sessions[0].accumulatedMilliseconds == 6000)
+        #expect(repo.sessions[0].endReason == .paused && timer.running == nil)
     }
-    @Test func missedSleepAndWatchdogDiscardUntrustedTime() throws {
-        for sleeping in [true, false] {
+    @Test func sleepExcludesSuspendedTimeWithOrWithoutNotifications() throws {
+        for notified in [true, false] {
             let (repo, clock, timer, a, _) = try fixture()
-            try timer.start(taskID: a); clock.advance(5); timer.tick()
-            if sleeping { clock.continuous += 3600 } else { clock.advance(16) }
+            try timer.start(taskID: a); clock.advance(2)
+            let sessionID = timer.running?.id
+            if notified { timer.timeEnvironmentChanged() }
+            clock.continuous += 3600; clock.date += 3600
+            if notified { timer.timeEnvironmentChanged() }
+            clock.advance(1)
             timer.tick()
-            #expect(timer.running == nil)
+            #expect(timer.running?.id == sessionID)
+            #expect(timer.elapsedMilliseconds == 3000)
+            #expect(repo.sessions[0].endReason == nil)
+            clock.advance(2); try timer.pause()
             #expect(repo.sessions[0].accumulatedMilliseconds == 5000)
-            #expect(repo.sessions[0].endReason == .interrupted)
         }
+    }
+    @Test func delayedTicksKeepTimingAndConserveAwakeMilliseconds() throws {
+        let (repo, clock, timer, a, _) = try fixture()
+        try timer.start(taskID: a)
+        clock.advance(16.0005); timer.tick()
+        #expect(timer.running?.taskID == a && timer.elapsedMilliseconds == 16000)
+        clock.advance(6.0006); timer.tick(); timer.tick(); try timer.pause()
+        #expect(repo.sessions.count == 1 && repo.sessions[0].accumulatedMilliseconds == 22001)
     }
     @Test func failedCheckpointFreezesUntilRecovery() throws {
         let (repo, clock, timer, a, _) = try fixture()

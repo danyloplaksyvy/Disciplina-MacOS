@@ -12,11 +12,20 @@ final class TaskStore {
     let planningService: PlanningService
     private(set) var dailyPlan = DailyPlan()
     var today: LocalDay { LocalDay(groupingDate, calendar: groupingCalendar) }
-    private var planStructure: [[UUID]] { [dailyPlan.today.map(\.id), dailyPlan.completed.map(\.id)] + dailyPlan.earlier.map { $0.tasks.map(\.id) } }
+    var yesterday: LocalDay {
+        LocalDay(groupingCalendar.date(byAdding: .day, value: -1, to: groupingDate) ?? groupingDate, calendar: groupingCalendar)
+    }
+    private var planStructure: [LocalDay: [[UUID]]] {
+        dailyPlan.days.mapValues { [$0.unfinished.map(\.id), $0.completed.map(\.id)] }
+    }
     private(set) var goals: [Goal] = []
     private(set) var milestones: [Milestone] = []
     private(set) var goalProgress = GoalProgressService()
-    private enum DeletedEntry { case task(UUID), milestone(Milestone) }
+    private enum DeletedEntry: Equatable { case task(UUID), milestone(Milestone), move(TaskDropAction), milestoneOrder(UUID, [UUID]) }
+    struct DeletionFeedback: Identifiable {
+        let id = UUID()
+        let message: String
+    }
     private var deletionUndo: [DeletedEntry] = []
     var canUndoDeletion: Bool { !deletionUndo.isEmpty && !unavailable }
     private var goalStructure: [[UUID]] {
@@ -35,11 +44,14 @@ final class TaskStore {
             $0.sortOrder == $1.sortOrder ? $0.id.uuidString < $1.id.uuidString : $0.sortOrder < $1.sortOrder
         }
     }
+    /// Settled time plus the open session. Only views of the running task or goal read the
+    /// ticking values, so a timer tick redraws those alone.
     func goalTotal(_ id: UUID, taskID: UUID? = nil) -> Int64 {
         let saved = taskID.map { goalProgress.taskContributions[id]?[$0] ?? 0 } ?? (goalProgress.durations[id] ?? 0)
-        guard !unavailable, let running = timer.running, running.goalIDAtStart == id,
-              taskID == nil || taskID == running.taskID else { return saved }
-        let sum = saved.addingReportingOverflow(max(0, timer.elapsedMilliseconds - running.accumulatedMilliseconds))
+        guard timer.runningGoalID == id, taskID == nil || taskID == timer.runningTaskID,
+              let running = timer.running else { return saved }
+        let live = unavailable ? running.accumulatedMilliseconds : max(running.accumulatedMilliseconds, timer.elapsedMilliseconds)
+        let sum = saved.addingReportingOverflow(live)
         return sum.overflow ? saved : sum.partialValue
     }
     private(set) var series: [RecurrenceSeries] = []
@@ -49,23 +61,27 @@ final class TaskStore {
     private var groupingCalendar = LocalDay.calendar()
     private(set) var sessions: [WorkSession] = []
     private(set) var activity = ActivitySummary()
+    private(set) var activityTypes: [UUID: TaskType] = [:]
     private(set) var deleted: [TodoItem] = []
     private(set) var deletedIDs: [UUID] = []
-    var notice: String?
-    var deletionFeedback: String?
-    private var undoTitles: [UUID: String] = [:]
+    private(set) var deletionFeedback: DeletionFeedback?
+    private var feedbackEntry: DeletedEntry?
+    @ObservationIgnored private var feedbackExpiry: Task<Void, Never>?
+    @ObservationIgnored private let deletionFeedbackDuration: Duration
+    var canUndoFeedback: Bool {
+        canUndoDeletion && feedbackEntry != nil && feedbackEntry == deletionUndo.last
+    }
     var undoActionName: String {
         guard let entry = deletionUndo.last else { return "Undo" }
-        switch entry { case .task: return "Undo Delete Task"; case .milestone: return "Undo Delete Milestone" }
-    }
-    var undoItemTitle: String? {
-        guard let entry = deletionUndo.last else { return nil }
-        switch entry { case .task(let id): return undoTitles[id] ?? deleted.first { $0.id == id }?.title ?? "Task"
-        case .milestone(let value): return value.title }
+        switch entry {
+        case .task: return "Undo Delete Task"
+        case .milestone: return "Undo Delete Milestone"
+        case .move, .milestoneOrder: return "Undo Move"
+        }
     }
     var unavailable: Bool { needsRefresh || timer.failure != nil }
     var featured: TodoItem? {
-        if let id = timer.running?.taskID { return items.first { $0.id == id } }
+        if let id = timer.runningTaskID { return items.first { $0.id == id } }
         return inProgress.first
     }
     private(set) var inProgress: [TodoItem] = []
@@ -74,17 +90,20 @@ final class TaskStore {
     private(set) var completed: [TodoItem] = []
     private var relevantCandidates: [TodoItem] = []
     private var totals: [UUID: Int64] = [:]
+    @ObservationIgnored private var settledSessions: [WorkSession] = []
+    private var tasksWithFinishedSessions: Set<UUID> = []
     var relevant: [TodoItem] {
-        Array(relevantCandidates.filter { $0.id != featured?.id }.prefix(5))
-    }
-    private func recentlyUpdated(_ a: TodoItem, _ b: TodoItem) -> Bool {
-        a.updatedAt == b.updatedAt ? a.id.uuidString < b.id.uuidString : a.updatedAt > b.updatedAt
+        let featuredID = featured?.id
+        return Array(relevantCandidates.lazy.filter { $0.id != featuredID }.prefix(5))
     }
     func total(_ id: UUID) -> Int64 {
         let saved = totals[id] ?? 0
-        guard let running = timer.running, running.taskID == id else { return saved }
-        let sum = saved.addingReportingOverflow(max(0, timer.elapsedMilliseconds - running.accumulatedMilliseconds))
+        guard timer.runningTaskID == id, let running = timer.running else { return saved }
+        let sum = saved.addingReportingOverflow(max(running.accumulatedMilliseconds, timer.elapsedMilliseconds))
         return sum.overflow ? Int64.max : sum.partialValue
+    }
+    func showsCurrentSession(for id: UUID) -> Bool {
+        timer.runningTaskID == id && tasksWithFinishedSessions.contains(id)
     }
     private(set) var items: [TodoItem] = []
     private(set) var errorMessage: String?
@@ -94,48 +113,77 @@ final class TaskStore {
         MenuBarStatus(activeCount: unavailable ? nil : items.reduce(0) { $0 + ($1.isCompleted ? 0 : 1) })
     }
 
-    private func publish(_ snapshot: TaskSnapshot) {
-        let previousGroups = [inProgress, todo, completed]
-        items = snapshot.tasks.filter { $0.deletedAt == nil }
-        deleted = snapshot.tasks.filter { $0.deletedAt != nil }
-        if sessions != snapshot.sessions || milestones != snapshot.milestones {
-            goalProgress = GoalProgressService(milestones: snapshot.milestones, sessions: snapshot.sessions)
-        }
-        if sessions != snapshot.sessions { activity = ActivitySummary(sessions: snapshot.sessions) }
-        goals = snapshot.goals
-        milestones = snapshot.milestones
-        sessions = snapshot.sessions
-        series = snapshot.series
-        active = items.filter { !$0.isCompleted }.sorted {
-            $0.createdAt == $1.createdAt ? $0.id.uuidString < $1.id.uuidString : $0.createdAt > $1.createdAt
-        }
-        completed = items.filter(\.isCompleted).sorted {
-            $0.completedAt == $1.completedAt ? $0.id.uuidString < $1.id.uuidString : $0.completedAt! > $1.completedAt!
-        }
-        inProgress = items.filter { $0.status == .inProgress }.sorted(by: recentlyUpdated)
-        todo = active.filter { $0.status == .todo }
-        relevantCandidates = inProgress + todo.sorted(by: recentlyUpdated)
-        if previousGroups != [inProgress, todo, completed] { rebuildDays() }
-        totals = [:]
-        for session in sessions { totals[session.taskID, default: 0] += session.accumulatedMilliseconds }
+    /// Observation notifies on every assignment, so unchanged values are left alone:
+    /// otherwise each refresh would redraw every list that reads them.
+    private func assign<Value: Equatable>(_ keyPath: ReferenceWritableKeyPath<TaskStore, Value>, _ value: Value) {
+        if self[keyPath: keyPath] != value { self[keyPath: keyPath] = value }
     }
 
-    init(service: TaskService, timer: TimerCoordinator? = nil, goalService: GoalService? = nil) {
+    private func publish(_ snapshot: TaskSnapshot) {
+        let previousGroups = [inProgress, todo, completed]
+        assign(\.items, snapshot.tasks.filter { $0.deletedAt == nil })
+        assign(\.deleted, snapshot.tasks.filter { $0.deletedAt != nil })
+        // Cached totals leave out the open session; `total` and `goalTotal` add it live.
+        let openID = timer.running?.id
+        let settled = snapshot.sessions.filter { $0.id != openID }
+        if settled != settledSessions || milestones != snapshot.milestones {
+            assign(\.goalProgress, GoalProgressService(milestones: snapshot.milestones, sessions: settled))
+        }
+        settledSessions = settled
+        if sessions != snapshot.sessions { activity = ActivitySummary(sessions: snapshot.sessions) }
+        let types = Dictionary(uniqueKeysWithValues: snapshot.tasks.compactMap { task in task.taskType.map { (task.id, $0) } })
+        if types != activityTypes { activityTypes = types }
+        assign(\.goals, snapshot.goals)
+        assign(\.milestones, snapshot.milestones)
+        assign(\.sessions, snapshot.sessions)
+        assign(\.series, snapshot.series)
+        let active = items.filter { !$0.isCompleted }.sorted {
+            $0.createdAt == $1.createdAt ? $0.id.uuidString < $1.id.uuidString : $0.createdAt > $1.createdAt
+        }
+        assign(\.active, active)
+        assign(\.completed, items.filter(\.isCompleted).sorted(by: TodoItem.listOrdered))
+        assign(\.inProgress, items.filter { $0.status == .inProgress }.sorted(by: TodoItem.listOrdered))
+        assign(\.todo, active.filter { $0.status == .todo }.sorted(by: TodoItem.listOrdered))
+        assign(\.relevantCandidates, (inProgress + todo).sorted(by: TodoItem.listOrdered))
+        if previousGroups != [inProgress, todo, completed] { rebuildDays() }
+        var totals: [UUID: Int64] = [:]
+        for session in settled { totals[session.taskID, default: 0] += session.accumulatedMilliseconds }
+        assign(\.totals, totals)
+        let finished = Set(snapshot.sessions.filter { $0.endedAt != nil }.map(\.taskID))
+        assign(\.tasksWithFinishedSessions, finished)
+    }
+
+    /// A timer checkpoint changes only the open session, so it skips the full reload.
+    private func checkpointed() {
+        guard !needsRefresh, let running = timer.running,
+              let index = sessions.firstIndex(where: { $0.id == running.id }) else {
+            refresh(preserveSaveError: true); return
+        }
+        var updated = sessions
+        updated[index] = running
+        sessions = updated
+        activity = ActivitySummary(sessions: updated)
+    }
+
+    init(service: TaskService, timer: TimerCoordinator? = nil, goalService: GoalService? = nil,
+         deletionFeedbackDuration: Duration = .seconds(8)) {
         self.service = service
         self.planningService = PlanningService(repository: service.repository)
         self.goalService = goalService ?? GoalService(repository: service.repository)
         self.timer = timer ?? TimerCoordinator(repository: service.repository)
-        self.timer.onCommit = { [weak self] in self?.refresh() }
+        self.deletionFeedbackDuration = deletionFeedbackDuration
+        self.timer.onCommit = { [weak self] in self?.checkpointed() }
         do { try self.timer.recover() } catch { errorMessage = error.localizedDescription; needsRefresh = true; return }
         refresh()
     }
 
-    private func refresh() {
+    private func refresh(preserveSaveError: Bool = false) {
         do {
             let snapshot = try service.repository.snapshot()
             try snapshot.validate()
             publish(snapshot)
-            needsRefresh = false; errorMessage = nil
+            if needsRefresh || !preserveSaveError { errorMessage = nil }
+            needsRefresh = false
         } catch {
             needsRefresh = true
             errorMessage = "Could not load tasks. \(error.localizedDescription)"
@@ -150,9 +198,18 @@ final class TaskStore {
         } catch { errorMessage = error.localizedDescription; needsRefresh = true }
     }
 
-    @discardableResult func create(title: String, goalID: UUID? = nil) -> Bool { mutate { try service.create(title: title, goalID: goalID) } }
-    @discardableResult func createForToday(title: String) -> Bool {
-        mutate { try service.create(title: title, plannedDay: today) }
+    @discardableResult func create(title: String, goalID: UUID? = nil, calendar: Calendar = LocalDay.calendar()) -> Bool {
+        mutate {
+            let created = try service.create(title: title, goalID: goalID, calendar: calendar)
+            if LocalDay(created, calendar: calendar) != today || groupingCalendar.timeZone != calendar.timeZone {
+                groupingDate = created
+                groupingCalendar = calendar
+                calendarRevision += 1
+            }
+        }
+    }
+    @discardableResult func setType(taskID: UUID, type: TaskType?) -> Bool {
+        mutate { try service.setType(taskID: taskID, type: type) }
     }
     @discardableResult func planToday(_ id: UUID) -> Bool {
         mutate { try planningService.assign(id, day: today) }
@@ -160,8 +217,32 @@ final class TaskStore {
     @discardableResult func removeFromPlan(_ id: UUID) -> Bool {
         mutate { try planningService.assign(id, day: nil) }
     }
-    @discardableResult func reorderToday(_ ids: [UUID]) -> Bool {
-        mutate { try planningService.reorder(day: today, ids: ids) }
+    @discardableResult func moveInPlan(_ id: UUID, to day: LocalDay, before anchor: UUID? = nil) -> Bool {
+        mutate { try planningService.move(id, to: day, before: anchor) }
+    }
+    @discardableResult func reorderPlan(on day: LocalDay, ids: [UUID]) -> Bool {
+        mutate { try planningService.reorder(day: day, ids: ids) }
+    }
+    /// Commits a drag-and-drop move and records its inverse for Undo.
+    @discardableResult func drop(_ action: TaskDropAction) -> Bool {
+        guard !unavailable, let before = items.first(where: { $0.id == action.id }) else { return false }
+        let orders = Dictionary(items.map { ($0.id, $0.listOrder) }, uniquingKeysWith: { first, _ in first })
+        let planAnchor: UUID? = before.plannedDay.flatMap { day in
+            let ids = dailyPlan.days[day]?.unfinished.map(\.id) ?? []
+            return ids.firstIndex(of: before.id).flatMap { ids.indices.contains($0 + 1) ? ids[$0 + 1] : nil }
+        }
+        guard mutate({ try timer.applyDrop(action) }) else { return false }
+        guard !unavailable, let after = items.first(where: { $0.id == action.id }) else { return true }
+        var inverse = TaskDropAction(id: action.id)
+        if before.plannedDay != after.plannedDay || before.planOrder != after.planOrder {
+            inverse.plan = before.plannedDay.map { .day($0, before: planAnchor) } ?? .unplan
+        }
+        if before.status != after.status { inverse.status = before.status }
+        for item in items {
+            if let old = orders[item.id], old != item.listOrder { inverse.restoredListOrders[item.id] = old }
+        }
+        if inverse != TaskDropAction(id: action.id) { deletionUndo.append(.move(inverse)) }
+        return true
     }
     @discardableResult func rename(id: UUID, title: String) -> Bool { mutate { try service.rename(id: id, title: title) } }
     @discardableResult func setCompleted(id: UUID, isCompleted: Bool) -> Bool {
@@ -174,27 +255,23 @@ final class TaskStore {
             ticket = try timer.delete(id: id, disposition: disposition)
         }
         if let ticket { deletionSeries[id] = ticket }
-        if saved { deletedIDs.append(id); deletionUndo.append(.task(id)); undoTitles[id] = title; deletionFeedback = "Deleted “\(title)”" }
+        if saved {
+            let entry = DeletedEntry.task(id)
+            deletedIDs.append(id); deletionUndo.append(entry)
+            showDeletionFeedback("Deleted “\(title)”", entry: entry)
+        }
         return saved
     }
     @discardableResult func start(_ id: UUID) -> Bool {
-        let previous = timer.running.flatMap { running in items.first { $0.id == running.taskID } }
-        let result = mutate { try timer.start(taskID: id) }
-        if result {
-            let title = items.first { $0.id == id }?.title ?? "task"
-            notice = previous != nil && previous?.id != id ? "Paused \(previous!.title) · Started \(title)" : "Started \(title)"
-        }
-        return result
+        mutate { try timer.start(taskID: id) }
     }
     @discardableResult func pause(_ reason: SessionEndReason = .paused) -> Bool {
-        let wasRunning = timer.running != nil
-        let result = mutate { try timer.pause(reason: reason) }
-        if result && wasRunning { notice = "Timer paused." }
-        return result
+        mutate { try timer.pause(reason: reason) }
     }
     @discardableResult func setStatus(_ id: UUID, _ status: TaskStatus) -> Bool { mutate { try timer.setStatus(id: id, status: status) } }
     @discardableResult func restore(_ id: UUID, undo: Bool = false) -> Bool {
         var independent = false
+        var restoredTitle: String?
         let result = mutate {
             var snapshot = try service.repository.snapshot()
             guard let index = snapshot.tasks.firstIndex(where: { $0.id == id }) else { throw TaskError.notFound }
@@ -209,22 +286,58 @@ final class TaskStore {
             snapshot.tasks[index].deletedAt = nil
             snapshot.tasks[index].updatedAt = Date()
             try service.repository.commit(snapshot)
+            restoredTitle = snapshot.tasks[index].title
         }
-        if result { removeTaskUndo(id); deletionSeries[id] = nil; notice = independent ? "Task restored independently; recurrence was left unchanged." : "Task restored." }
+        if result {
+            removeTaskUndo(id); deletionSeries[id] = nil
+            if let restoredTitle {
+                if independent { showDeletionFeedback("Restored “\(restoredTitle)” independently of its recurring series.") }
+                else if undo { showDeletionFeedback("Restored “\(restoredTitle)”") }
+            }
+        }
         return result
     }
     private func removeTaskUndo(_ id: UUID) {
         deletedIDs.removeAll { $0 == id }
         deletionUndo.removeAll { if case .task(let value) = $0 { return value == id }; return false }
+        if feedbackEntry == .task(id) { dismissDeletionFeedback() }
     }
     func undoDelete() {
         guard let entry = deletionUndo.last else { return }
         switch entry {
         case .task(let id):
-            let title = undoItemTitle ?? "Task"
-            if restore(id, undo: true) { deletionFeedback = "Restored “\(title)”" }
+            restore(id, undo: true)
         case .milestone(let value):
-            if mutate({ try goalService.restoreMilestone(value) }) { deletionUndo.removeLast(); deletionFeedback = "Restored “\(value.title)”" }
+            if mutate({ try goalService.restoreMilestone(value) }) {
+                deletionUndo.removeLast()
+                showDeletionFeedback("Restored “\(value.title)”")
+            }
+        case .move(let inverse):
+            deletionUndo.removeLast()
+            _ = mutate { try timer.applyDrop(inverse) }
+        case .milestoneOrder(let goalID, let ids):
+            deletionUndo.removeLast()
+            _ = mutate { try goalService.reorder(goalID: goalID, ids: ids) }
+        }
+    }
+
+    func dismissDeletionFeedback() {
+        feedbackExpiry?.cancel()
+        feedbackExpiry = nil
+        feedbackEntry = nil
+        deletionFeedback = nil
+    }
+
+    private func showDeletionFeedback(_ message: String, entry: DeletedEntry? = nil) {
+        feedbackExpiry?.cancel()
+        let feedback = DeletionFeedback(message: message)
+        feedbackEntry = entry
+        deletionFeedback = feedback
+        feedbackExpiry = Task { [weak self, deletionFeedbackDuration] in
+            do { try await Task.sleep(for: deletionFeedbackDuration) }
+            catch { return }
+            guard self?.deletionFeedback?.id == feedback.id else { return }
+            self?.dismissDeletionFeedback()
         }
     }
     @discardableResult func permanentlyDelete(_ id: UUID) -> Bool {
@@ -233,16 +346,24 @@ final class TaskStore {
         if result { removeTaskUndo(id); deletionSeries[id] = nil }
         return result
     }
-    func prepareSessionEditor(taskID: UUID) -> Bool {
-        guard !unavailable else { return false }
-        if timer.running?.taskID == taskID, !pause() { return false }
-        return !unavailable && items.contains { $0.id == taskID }
+    func sessionForEditing(taskID: UUID, sessionID: UUID) -> SessionEditingSnapshot? {
+        guard !unavailable else { return nil }
+        do {
+            let snapshot = try timer.sessionForEditing(taskID: taskID, sessionID: sessionID)
+            return unavailable ? nil : snapshot
+        } catch {
+            errorMessage = "Could not open the time editor. \(error.localizedDescription)"
+            return nil
+        }
     }
     @discardableResult func addSession(taskID: UUID, date: Date, milliseconds: Int64) -> Bool {
         mutate { try timer.addSession(taskID: taskID, date: date, milliseconds: milliseconds) }
     }
-    @discardableResult func editSession(taskID: UUID, sessionID: UUID, milliseconds: Int64) -> Bool {
-        mutate { try timer.editSession(taskID: taskID, sessionID: sessionID, milliseconds: milliseconds) }
+    @discardableResult func editSession(_ snapshot: SessionEditingSnapshot, correction: SessionCorrection) -> Bool {
+        mutate {
+            try timer.correctSession(taskID: snapshot.session.taskID, sessionID: snapshot.session.id,
+                                     correction: correction, baseline: snapshot)
+        }
     }
     @discardableResult func deleteSession(taskID: UUID, sessionID: UUID) -> Bool {
         mutate { try timer.deleteSession(taskID: taskID, sessionID: sessionID) }
@@ -282,13 +403,20 @@ final class TaskStore {
     @discardableResult func completeMilestone(_ id: UUID, completed: Bool) -> Bool {
         mutate { try goalService.completeMilestone(id, completed: completed) }
     }
-    @discardableResult func reorderMilestones(goalID: UUID, ids: [UUID]) -> Bool {
-        mutate { try goalService.reorder(goalID: goalID, ids: ids) }
+    @discardableResult func reorderMilestones(goalID: UUID, ids: [UUID], undoable: Bool = false) -> Bool {
+        let previous = milestones(for: goalID).map(\.id)
+        let saved = mutate { try goalService.reorder(goalID: goalID, ids: ids) }
+        if saved, undoable, previous != ids { deletionUndo.append(.milestoneOrder(goalID, previous)) }
+        return saved
     }
     @discardableResult func deleteMilestone(_ id: UUID) -> Bool {
         var deleted: Milestone?
         let saved = mutate { deleted = try goalService.deleteMilestone(id) }
-        if saved, let deleted { deletionUndo.append(.milestone(deleted)); deletionFeedback = "Deleted “\(deleted.title)”" }
+        if saved, let deleted {
+            let entry = DeletedEntry.milestone(deleted)
+            deletionUndo.append(entry)
+            showDeletionFeedback("Deleted “\(deleted.title)”", entry: entry)
+        }
         return saved
     }
     @discardableResult func assignGoal(taskID: UUID, goalID: UUID?) -> Bool {
@@ -297,11 +425,6 @@ final class TaskStore {
     @discardableResult func setAppearance(taskID: UUID, appearance: TaskAppearance?) -> Bool {
         mutate { try timer.setAppearance(taskID: taskID, appearance: appearance) }
     }
-    @discardableResult func editDailySession(taskID: UUID, sessionID: UUID, amounts: [UUID: Int64]) -> Bool {
-        mutate { try timer.editDailySession(taskID: taskID, sessionID: sessionID, amounts: amounts) }
-    }
-    func prepareGoalAssignment(taskID: UUID) -> Bool { prepareSessionEditor(taskID: taskID) }
-
     func dismissError() { if !needsRefresh { errorMessage = nil } }
 
     private func mutate(_ action: () throws -> Void) -> Bool {

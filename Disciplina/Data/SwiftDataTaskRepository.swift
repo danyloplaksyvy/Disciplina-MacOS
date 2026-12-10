@@ -13,6 +13,7 @@ final class SwiftDataTaskRepository: TaskRepository {
         let tasks = try context.fetch(FetchDescriptor<TaskRecord>())
         let sessions = try context.fetch(FetchDescriptor<SessionRecord>())
         guard tasks.allSatisfy({ TaskStatus(rawValue: $0.statusRaw) != nil }),
+              tasks.allSatisfy({ $0.taskTypeRaw.map { TaskType(rawValue: $0) != nil } ?? true }),
               sessions.allSatisfy({ SessionOrigin(rawValue: $0.originRaw) != nil }),
               sessions.allSatisfy({ $0.endReasonRaw == nil || SessionEndReason(rawValue: $0.endReasonRaw!) != nil })
         else { throw DataError.invalidSnapshot }
@@ -27,6 +28,25 @@ final class SwiftDataTaskRepository: TaskRepository {
         return TaskSnapshot(tasks: tasks.map(\.item), sessions: sessions.map(\.item), series: series,
                             goals: try context.fetch(FetchDescriptor<GoalRecord>()).map { try $0.value() },
                             milestones: try context.fetch(FetchDescriptor<MilestoneRecord>()).map { try $0.value() })
+    }
+    func openSession(id: UUID) throws -> WorkSession {
+        var descriptor = FetchDescriptor<SessionRecord>(predicate: #Predicate { $0.id == id })
+        descriptor.fetchLimit = 1
+        guard let record = try context.fetch(descriptor).first, record.endedAt == nil,
+              SessionOrigin(rawValue: record.originRaw) != nil else { throw DataError.invalidSnapshot }
+        if let data = record.allocationData { _ = try JSONDecoder().decode([DailyAllocation].self, from: data) }
+        return record.item
+    }
+    func commitCheckpoint(_ session: WorkSession) throws {
+        try session.validateCheckpoint()
+        do {
+            let id = session.id
+            var descriptor = FetchDescriptor<SessionRecord>(predicate: #Predicate { $0.id == id })
+            descriptor.fetchLimit = 1
+            guard let record = try context.fetch(descriptor).first, record.endedAt == nil else { throw DataError.invalidSnapshot }
+            if record.item != session { record.apply(session) }
+            try save(context)
+        } catch { context.rollback(); throw error }
     }
     func insert(_ item: TodoItem) throws {
         var state = try snapshot()

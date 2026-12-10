@@ -6,6 +6,7 @@ struct SettingsView: View {
     @State private var shortcutWarning = false
     @State private var permanentID: UUID?
     private var login: LoginItemService { dependencies.login }
+    private var menuHelper: MenuBarHelperService { dependencies.menuHelper }
     var body: some View {
         Form {
             Section("Quick Capture") {
@@ -22,6 +23,14 @@ struct SettingsView: View {
                     Button("Open Login Items") { login.openSystemSettings() }
                 }
                 if let error = login.errorMessage { Text(error).foregroundStyle(.red) }
+                Toggle("Keep icon in menu bar after quitting", isOn: Binding(get: { menuHelper.enabled }, set: { menuHelper.setEnabled($0) }))
+                    .accessibilityIdentifier("keep-menu-bar-icon")
+                Text("After you quit, the icon stays so you can open Disciplina again. It also appears after you log in.").font(.caption)
+                if menuHelper.enabled && menuHelper.status == .requiresApproval {
+                    Text("Allow Disciplina in System Settings so the icon also returns after you log in.")
+                    Button("Open Login Items") { menuHelper.openSystemSettings() }
+                }
+                if let error = menuHelper.errorMessage { Text(error).foregroundStyle(.red) }
             }
             if let store = dependencies.store { RecurringTasksSettings(store: store) }
             Section("Data & Recovery") {

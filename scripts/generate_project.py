@@ -25,25 +25,34 @@ targets = []
 for name, folder, productType, extension in [
     ('Disciplina', 'Disciplina', 'com.apple.product-type.application', 'app'),
     ('DisciplinaTests', 'DisciplinaTests', 'com.apple.product-type.bundle.unit-test', 'xctest'),
-    ('DisciplinaUITests', 'DisciplinaUITests', 'com.apple.product-type.bundle.ui-testing', 'xctest')]:
+    ('DisciplinaUITests', 'DisciplinaUITests', 'com.apple.product-type.bundle.ui-testing', 'xctest'),
+    ('DisciplinaHelper', 'DisciplinaHelper', 'com.apple.product-type.application', 'app')]:
     files = []
     builds = []
+    resourceBuilds = []
     for path in sorted((ROOT / folder).rglob('*.swift')):
         relative = path.relative_to(ROOT).as_posix()
         ref = add(relative, obj(isa='PBXFileReference', lastKnownFileType='sourcecode.swift', path=quote(relative), sourceTree=quote('SOURCE_ROOT')))
         files.append(ref)
         builds.append(add(relative + '-build', obj(isa='PBXBuildFile', fileRef=ref)))
+    if name == 'Disciplina':
+        catalog = 'Disciplina/Assets.xcassets'
+        ref = add(catalog, obj(isa='PBXFileReference', lastKnownFileType='folder.assetcatalog', path=quote(catalog), sourceTree=quote('SOURCE_ROOT')))
+        files.append(ref)
+        resourceBuilds.append(add(catalog + '-build', obj(isa='PBXBuildFile', fileRef=ref)))
     groups.append(add(folder+'-group', obj(isa='PBXGroup', children=array(files), name=quote(folder), sourceTree=quote('<group>'))))
     product = add(name+'-product', obj(isa='PBXFileReference', explicitFileType=quote('wrapper.application' if extension == 'app' else 'wrapper.cfbundle'), includeInIndex='0', path=quote(name+'.'+extension), sourceTree='BUILT_PRODUCTS_DIR'))
     products.append(product)
     sources = add(name+'-sources', obj(isa='PBXSourcesBuildPhase', buildActionMask='2147483647', files=array(builds), runOnlyForDeploymentPostprocessing='0'))
     frameworks = add(name+'-frameworks', obj(isa='PBXFrameworksBuildPhase', buildActionMask='2147483647', files=array([packageBuild] if name == 'Disciplina' else []), runOnlyForDeploymentPostprocessing='0'))
-    resources = add(name+'-resources', obj(isa='PBXResourcesBuildPhase', buildActionMask='2147483647', files='()', runOnlyForDeploymentPostprocessing='0'))
+    resources = add(name+'-resources', obj(isa='PBXResourcesBuildPhase', buildActionMask='2147483647', files=array(resourceBuilds), runOnlyForDeploymentPostprocessing='0'))
     configs = []
     for config in ['Debug', 'Release']:
         settings = dict(PRODUCT_NAME=quote('$(TARGET_NAME)'), PRODUCT_BUNDLE_IDENTIFIER=quote('com.danyloplaksyvy.'+name), SWIFT_VERSION='6.0', MACOSX_DEPLOYMENT_TARGET='14.0', SDKROOT='macosx', CODE_SIGN_IDENTITY=quote('-'), CODE_SIGN_STYLE='Manual', COMBINE_HIDPI_IMAGES='YES', SWIFT_EMIT_LOC_STRINGS='YES', LD_RUNPATH_SEARCH_PATHS=quote('$(inherited) @executable_path/../Frameworks @loader_path/../Frameworks'))
         if name == 'Disciplina':
-            settings.update(INFOPLIST_FILE=quote('Config/Info.plist'), CODE_SIGN_ENTITLEMENTS=quote('Config/Disciplina.entitlements'), ENABLE_APP_SANDBOX='YES')
+            settings.update(INFOPLIST_FILE=quote('Config/Info.plist'), CODE_SIGN_ENTITLEMENTS=quote('Config/Disciplina.entitlements'), ENABLE_APP_SANDBOX='YES', ASSETCATALOG_COMPILER_APPICON_NAME='AppIcon')
+        elif name == 'DisciplinaHelper':
+            settings.update(INFOPLIST_FILE=quote('Config/Helper-Info.plist'), CODE_SIGN_ENTITLEMENTS=quote('Config/DisciplinaHelper.entitlements'), ENABLE_APP_SANDBOX='YES', SKIP_INSTALL='YES')
         else:
             settings['GENERATE_INFOPLIST_FILE'] = 'YES'
             if name == 'DisciplinaTests':
@@ -52,10 +61,17 @@ for name, folder, productType, extension in [
         configs.append(add(name+config, obj(isa='XCBuildConfiguration', buildSettings=obj(**settings), name=config)))
     configList = add(name+'-configs', obj(isa='XCConfigurationList', buildConfigurations=array(configs), defaultConfigurationIsVisible='0', defaultConfigurationName='Release'))
     deps = []
-    if name != 'Disciplina':
+    phases = [sources, frameworks, resources]
+    if name == 'Disciplina':
+        # The menu bar helper ships inside the app as a login item.
+        proxy = add('DisciplinaHelper-proxy', obj(isa='PBXContainerItemProxy', containerPortal=project, proxyType='1', remoteGlobalIDString=ident('DisciplinaHelper-target'), remoteInfo='DisciplinaHelper'))
+        deps.append(add('DisciplinaHelper-dependency', obj(isa='PBXTargetDependency', target=ident('DisciplinaHelper-target'), targetProxy=proxy)))
+        embed = add('DisciplinaHelper-embed-build', obj(isa='PBXBuildFile', fileRef=ident('DisciplinaHelper-product'), settings=obj(ATTRIBUTES='(RemoveHeadersOnCopy, CodeSignOnCopy, )')))
+        phases.append(add('Disciplina-embed-login-items', obj(isa='PBXCopyFilesBuildPhase', buildActionMask='2147483647', dstPath=quote('Contents/Library/LoginItems'), dstSubfolderSpec='1', files=array([embed]), name=quote('Embed Login Items'), runOnlyForDeploymentPostprocessing='0')))
+    elif name != 'DisciplinaHelper':
         proxy = add(name+'-proxy', obj(isa='PBXContainerItemProxy', containerPortal=project, proxyType='1', remoteGlobalIDString=ident('Disciplina-target'), remoteInfo='Disciplina'))
         deps.append(add(name+'-dependency', obj(isa='PBXTargetDependency', target=ident('Disciplina-target'), targetProxy=proxy)))
-    targets.append(add(name+'-target', obj(isa='PBXNativeTarget', buildConfigurationList=configList, buildPhases=array([sources,frameworks,resources]), buildRules='()', dependencies=array(deps), name=name, packageProductDependencies=array([packageProduct] if name == 'Disciplina' else []), productName=name, productReference=product, productType=quote(productType))))
+    targets.append(add(name+'-target', obj(isa='PBXNativeTarget', buildConfigurationList=configList, buildPhases=array(phases), buildRules='()', dependencies=array(deps), name=name, packageProductDependencies=array([packageProduct] if name == 'Disciplina' else []), productName=name, productReference=product, productType=quote(productType))))
 productsGroup = add('products-group', obj(isa='PBXGroup', children=array(products), name='Products', sourceTree=quote('<group>')))
 rootGroup = add('root-group', obj(isa='PBXGroup', children=array(groups+[productsGroup]), sourceTree=quote('<group>')))
 configs = []

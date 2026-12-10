@@ -2,23 +2,23 @@ import SwiftUI
 
 struct DeletionNoticeView: View {
     let store: TaskStore
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
     var body: some View {
-        if let message = store.deletionFeedback {
-            HStack(spacing: 10) {
-                Image(systemName: "arrow.uturn.backward.circle")
-                VStack(alignment: .leading, spacing: 2) {
-                    Text(message).font(.callout).lineLimit(2)
-                    if store.canUndoDeletion, let title = store.undoItemTitle {
-                        Text("Undo deletion of “\(title)”").font(.caption).foregroundStyle(.secondary).lineLimit(1).help(title)
-                    }
-                }
-                Spacer(minLength: 4)
-                if store.canUndoDeletion { Button("Undo") { store.undoDelete() }.help(store.undoActionName) }
-                Button { store.deletionFeedback = nil } label: { Image(systemName: "xmark") }
-                    .buttonStyle(.plain).accessibilityLabel("Dismiss deletion feedback")
-            }.padding(10).background(.quaternary, in: RoundedRectangle(cornerRadius: 8))
-                .accessibilityIdentifier("deletion-action-bar")
+        VStack(spacing: 0) {
+            if let feedback = store.deletionFeedback {
+                HStack(spacing: 10) {
+                    Image(systemName: "arrow.uturn.backward.circle").accessibilityHidden(true)
+                    Text(feedback.message).font(.callout).lineLimit(2).help(feedback.message)
+                    Spacer(minLength: 4)
+                    if store.canUndoFeedback { Button("Undo") { store.undoDelete() }.help(store.undoActionName) }
+                    Button(action: store.dismissDeletionFeedback) { Image(systemName: "xmark") }
+                        .buttonStyle(.plain).accessibilityLabel("Dismiss deletion feedback")
+                }.padding(10).background(.quaternary, in: RoundedRectangle(cornerRadius: 8))
+                    .accessibilityIdentifier("deletion-action-bar")
+                    .transition(reduceMotion ? .identity : .opacity.combined(with: .offset(y: 5)))
+            }
         }
+        .animation(reduceMotion ? nil : .easeInOut(duration: 0.2), value: store.deletionFeedback != nil)
     }
 }
 
@@ -77,6 +77,13 @@ struct GoalsView: View {
             .sheet(item: $editor) { request in
                 GoalEditorView(store: store, goal: request.goal) { selectedGoal = $0; selectedTask = nil }
             }
+            #if DEBUG || SEARCH_PROFILING
+            .onReceive(NotificationCenter.default.publisher(for: .benchmarkOpenGoal)) { _ in
+                let running = store.items.first { $0.id == store.timer.runningTaskID }
+                selectedGoal = running?.goalID ?? store.goals.first?.id
+                selectedTask = nil
+            }
+            #endif
     }
     @ViewBuilder private func goalSection(_ status: GoalStatus) -> some View {
         if !store.goals(in: status).isEmpty { Section(status.title) { goalRows(status) } }
@@ -91,7 +98,7 @@ struct GoalsView: View {
                         GoalProgressView(progress: store.goalProgress.progress[goal.id] ?? .init())
                     }
                     Spacer(minLength: 24)
-                    Text(store.unavailable ? "—" : DurationText.concise(store.goalTotal(goal.id))).monospacedDigit()
+                    LiveText { [store, goalID = goal.id] in store.unavailable ? "—" : DurationText.concise(store.goalTotal(goalID)) }.monospacedDigit()
                     Image(systemName: "chevron.right")
                 }.padding(.vertical, 6).contentShape(Rectangle())
             }.buttonStyle(.plain).accessibilityLabel("Open goal \(goal.title)").help(goal.title)
@@ -117,8 +124,11 @@ struct GoalDetailView: View {
     @State private var milestoneEditor: MilestoneEditorRequest?
     @State private var linking = false
     @State private var confirmAchieve = false
+    @State private var drag = ReorderDragController()
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     private var milestones: [Milestone] { store.milestones(for: goal.id) }
+    private var milestoneZone: DropZone { .milestones(goal.id) }
+    private var draggingTask: Bool { drag.source.map { id in store.items.contains { $0.id == id.id } } ?? false }
     var body: some View {
         ScrollView {
             VStack(alignment: .leading, spacing: 20) {
@@ -130,7 +140,14 @@ struct GoalDetailView: View {
                         Button("Add Milestone") { milestoneEditor = MilestoneEditorRequest() }.disabled(store.unavailable)
                     }
                     GoalProgressView(progress: store.goalProgress.progress[goal.id] ?? .init())
-                    ForEach(milestones) { milestone in milestoneRow(milestone) }
+                    VStack(spacing: 2) {
+                        DropZoneRows(items: milestones, zone: milestoneZone, controller: drag) { milestone in
+                            VStack(spacing: 2) {
+                                milestoneRow(milestone)
+                                if milestone.id != milestones.last?.id { Divider().accessibilityHidden(true) }
+                            }.dropRow(milestone.id, zone: milestoneZone, controller: drag)
+                        }
+                    }
                 }
                 Divider()
                 VStack(alignment: .leading, spacing: 12) {
@@ -139,22 +156,37 @@ struct GoalDetailView: View {
                         Button("Link Existing Task…") { linking = true }.disabled(store.unavailable)
                     }
                     TaskInputView(store: store, focusToken: 0, goalID: goal.id)
-                    relatedGroup("In Progress", store.inProgress)
-                    relatedGroup("To Do", store.todo)
-                    relatedGroup("Completed", store.completed)
+                    relatedGroup("In Progress", .inProgress, store.inProgress)
+                    relatedGroup("To Do", .todo, store.todo)
+                    relatedGroup("Completed", .completed, store.completed)
+                    emptyGroupTargets
                     if !store.items.contains(where: { $0.goalID == goal.id }) { Text("No linked tasks yet.").foregroundStyle(.secondary) }
                 }
                 Divider()
                 VStack(alignment: .leading, spacing: 8) {
                     Text("Recorded Work").font(.title3.bold())
-                    Text(store.unavailable ? "—" : DurationText.precise(store.goalTotal(goal.id))).font(.title.monospacedDigit()).accessibilityIdentifier("goal-total")
-                    if !store.unavailable, store.timer.running?.goalIDAtStart == goal.id { Label("Running", systemImage: "play.fill").foregroundStyle(Theme.accent) }
+                    LiveText { [store, goalID = goal.id] in store.unavailable ? "—" : DurationText.precise(store.goalTotal(goalID)) }
+                        .font(.title.monospacedDigit()).accessibilityIdentifier("goal-total")
+                    if !store.unavailable, store.timer.runningGoalID == goal.id { Label("Running", systemImage: "play.fill").foregroundStyle(Theme.accent) }
                     Text("Time from sessions attributed to this goal when recorded. Older unassigned sessions and time recorded for other goals are excluded.")
                         .font(.callout).foregroundStyle(.secondary)
                 }
             }.padding(.trailing, 8).frame(maxWidth: .infinity, alignment: .leading)
                 .animation(reduceMotion ? nil : .easeInOut(duration: 0.2), value: store.structureRevision)
         }.accessibilityIdentifier("goal-details")
+            .onAppear(perform: configureDrag)
+            .onChange(of: goal.id) { _, _ in drag.reset(); configureDrag() }
+            .onChange(of: reduceMotion, initial: true) { _, value in drag.reduceMotion = value }
+            .onChange(of: store.structureRevision) { _, _ in
+                if let id = drag.source?.id, !store.items.contains(where: { $0.id == id }), !store.milestones.contains(where: { $0.id == id }) { drag.reset() }
+            }
+            .dragOverlay(drag) { id in
+                if let task = store.items.first(where: { $0.id == id }) {
+                    TaskRowView(item: task, store: store).padding(.horizontal, 8).allowsHitTesting(false)
+                } else if let milestone = store.milestones.first(where: { $0.id == id }) {
+                    milestonePreview(milestone)
+                }
+            }
             .sheet(item: $milestoneEditor) { request in MilestoneEditorView(store: store, goalID: goal.id, milestone: request.milestone) }
             .sheet(isPresented: $linking) { LinkTaskView(store: store, goalID: goal.id) }
             .alert("Mark goal achieved?", isPresented: $confirmAchieve) {
@@ -190,6 +222,7 @@ struct GoalDetailView: View {
             }.buttonStyle(.plain).accessibilityLabel("\(item.isCompleted ? "Reopen" : "Complete") milestone \(item.title)")
             Text(item.title).strikethrough(item.isCompleted).foregroundStyle(item.isCompleted ? .secondary : .primary)
                 .frame(maxWidth: .infinity, alignment: .leading)
+                .overlay { DragSource(id: item.id, zone: milestoneZone, controller: drag, enabled: !store.unavailable).accessibilityHidden(true) }
             Menu {
                 Button("Rename") { milestoneEditor = MilestoneEditorRequest(milestone: item) }
                 Button("Move Up") { move(item, by: -1) }.disabled(item.sortOrder == 0)
@@ -199,30 +232,83 @@ struct GoalDetailView: View {
                 }
             } label: { Image(systemName: "ellipsis") }.menuStyle(.borderlessButton).fixedSize().accessibilityLabel("Actions for milestone \(item.title)")
             Image(systemName: "line.3.horizontal").foregroundStyle(.secondary).help("Drag to reorder")
+                .overlay { DragSource(id: item.id, zone: milestoneZone, controller: drag, enabled: !store.unavailable).accessibilityHidden(true) }
         }.padding(.vertical, 6).contentShape(Rectangle()).disabled(store.unavailable)
-            .draggable(item.id.uuidString) { Text(item.title).padding(8) }
-            .dropDestination(for: String.self) { values, _ in
-                guard !store.unavailable, let value = values.first, let id = UUID(uuidString: value),
-                      let from = milestones.firstIndex(where: { $0.id == id }), let to = milestones.firstIndex(where: { $0.id == item.id }), from != to else { return false }
-                var ids = milestones.map(\.id); ids.remove(at: from); ids.insert(id, at: to)
-                return store.reorderMilestones(goalID: goal.id, ids: ids)
+    }
+    private func milestonePreview(_ item: Milestone) -> some View {
+        HStack {
+            Image(systemName: item.isCompleted ? "checkmark.circle.fill" : "circle")
+            Text(item.title).strikethrough(item.isCompleted).frame(maxWidth: .infinity, alignment: .leading)
+            Image(systemName: "line.3.horizontal").foregroundStyle(.secondary)
+        }.padding(.vertical, 6).padding(.horizontal, 8)
+    }
+    /// Milestones reorder among themselves; related tasks move between status groups.
+    private func configureDrag() {
+        let goalID = goal.id
+        let context = {
+            TaskDropContext(ids: { zone in
+                guard case .goalTasks(goalID, let status) = zone else { return [] }
+                let source = status == .inProgress ? store.inProgress : status == .todo ? store.todo : store.completed
+                return source.filter { $0.goalID == goalID }.map(\.id)
+            }, creationDay: { LocalDay($0.createdAt) })
+        }
+        drag.effectiveSlot = { source, slot in
+            if store.milestones.contains(where: { $0.id == source.id }) { return slot.zone == .milestones(goalID) ? slot : nil }
+            guard case .goalTasks(goalID, _) = slot.zone, let task = store.items.first(where: { $0.id == source.id }) else { return nil }
+            return TaskDropPlanner.plan(task, slot: slot, context: context())?.slot
+        }
+        drag.perform = { source, slot in
+            if store.milestones.contains(where: { $0.id == source.id }) {
+                var ids = store.milestones(for: goalID).map(\.id).filter { $0 != source.id }
+                ids.insert(source.id, at: slot.before.flatMap { ids.firstIndex(of: $0) } ?? ids.endIndex)
+                return store.reorderMilestones(goalID: goalID, ids: ids, undoable: true)
             }
+            guard let task = store.items.first(where: { $0.id == source.id }),
+                  let plan = TaskDropPlanner.plan(task, slot: slot, context: context()) else { return false }
+            return store.drop(plan.action)
+        }
     }
     private func move(_ item: Milestone, by delta: Int) {
         var ids = milestones.map(\.id)
         guard let from = ids.firstIndex(of: item.id), ids.indices.contains(from + delta) else { return }
         ids.swapAt(from, from + delta); store.reorderMilestones(goalID: goal.id, ids: ids)
     }
-    @ViewBuilder private func relatedGroup(_ title: String, _ values: [TodoItem]) -> some View {
+    /// While a task is dragged, empty status groups appear as targets below the list, so nothing
+    /// above the pointer moves when the drag starts.
+    @ViewBuilder private var emptyGroupTargets: some View {
+        if draggingTask {
+            let statuses: [(String, TaskStatus, [TodoItem])] = [("In Progress", .inProgress, store.inProgress), ("To Do", .todo, store.todo), ("Completed", .completed, store.completed)]
+            let empty = statuses.filter { entry in !entry.2.contains { $0.goalID == goal.id } }
+            if !empty.isEmpty {
+                HStack(spacing: 8) {
+                    ForEach(empty, id: \.1) { title, status, _ in
+                        let zone = DropZone.goalTasks(goal.id, status)
+                        Text("Mark \(title)").font(.callout)
+                            .frame(maxWidth: .infinity).padding(.vertical, 10)
+                            .background(Theme.accent.opacity(drag.slot?.zone == zone ? 0.18 : 0.06), in: RoundedRectangle(cornerRadius: 8))
+                            .overlay(RoundedRectangle(cornerRadius: 8).strokeBorder(Theme.accent.opacity(0.5), style: StrokeStyle(lineWidth: 1, dash: [5, 4])))
+                            .dropAnchor(zone, controller: drag)
+                            .transition(.opacity)
+                    }
+                }
+            }
+        }
+    }
+
+    @ViewBuilder private func relatedGroup(_ title: String, _ status: TaskStatus, _ values: [TodoItem]) -> some View {
         let tasks = values.filter { $0.goalID == goal.id }
+        let zone = DropZone.goalTasks(goal.id, status)
         if !tasks.isEmpty {
             Text(title).font(.headline)
-            ForEach(tasks) { task in
-                VStack(alignment: .leading, spacing: 2) {
-                    TaskRowView(item: task, store: store, details: { openTask(task.id) })
-                    Text("\(DurationText.concise(store.total(task.id))) task total · \(DurationText.concise(store.goalTotal(goal.id, taskID: task.id))) to this goal")
-                        .font(.caption).foregroundStyle(.secondary)
-                }
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .dropAnchor(zone, before: tasks.first?.id, controller: drag)
+            DropZoneRows(items: tasks, zone: zone, controller: drag) { task in
+                TaskRowView(item: task, store: store, details: { openTask(task.id) },
+                            supportingText: { [store, goalID = goal.id] in
+                                "\(DurationText.concise(store.total(task.id))) task total · \(DurationText.concise(store.goalTotal(goalID, taskID: task.id))) to this goal"
+                            },
+                            drag: drag, dragZone: zone)
+                    .dropRow(task.id, zone: zone, controller: drag)
             }
         }
     }

@@ -5,14 +5,16 @@ import SwiftUI
 struct TaskSearchField: NSViewRepresentable {
     @Binding var text: String
     let focusToken: Int
+    var isMainSearch = false
     var escape: () -> Void
     var enter: () -> Void
     func makeCoordinator() -> Coordinator { Coordinator(self) }
     func makeNSView(context: Context) -> Field {
         let field = Field()
+        field.isMainSearch = isMainSearch
         field.placeholderString = "Search tasks"
         field.setAccessibilityLabel("Search tasks")
-        field.setAccessibilityIdentifier("task-search")
+        field.setAccessibilityIdentifier(isMainSearch ? "task-search" : "plan-task-search")
         field.delegate = context.coordinator
         field.target = context.coordinator
         field.action = #selector(Coordinator.changed(_:))
@@ -38,10 +40,11 @@ struct TaskSearchField: NSViewRepresentable {
     }
     final class Field: NSSearchField {
         var focusToken = 0
+        var isMainSearch = false
         private var wantsFocus = false
         override func viewDidMoveToWindow() {
             super.viewDidMoveToWindow()
-            if let main = window as? TaskWindow { main.taskSearch = self }
+            if isMainSearch, let main = window as? TaskWindow { main.taskSearch = self }
             NotificationCenter.default.removeObserver(self, name: NSWindow.didBecomeKeyNotification, object: nil)
             if let window {
                 NotificationCenter.default.addObserver(self, selector: #selector(becameKey), name: NSWindow.didBecomeKeyNotification, object: window)

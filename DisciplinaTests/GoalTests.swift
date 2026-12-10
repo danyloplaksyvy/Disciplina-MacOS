@@ -62,57 +62,70 @@ import Testing
     }
     @Test func attributionIsImmutableAndManualUsesCurrentGoal() throws {
         let (repo, clock, timer, store, task, first) = try fixture()
-        #expect(store.start(task)); clock.advance(1); #expect(store.pause())
-        #expect(repo.sessions[0].goalIDAtStart == nil)
+        #expect(store.start(task)); clock.advance(1)
         #expect(store.assignGoal(taskID: task, goalID: first))
-        #expect(store.start(task)); clock.advance(2); timer.tick()
+        #expect(repo.sessions[0].goalIDAtStart == nil && repo.sessions[0].accumulatedMilliseconds == 1000)
+        #expect(repo.sessions[0].endReason == .goalChanged && timer.running?.goalIDAtStart == first)
+        #expect(repo.sessions[0].endedAt == timer.running?.startedAt)
+        clock.advance(2); timer.tick()
         #expect(store.goalTotal(first) == 2000)
-        #expect(!store.assignGoal(taskID: task, goalID: nil))
-        #expect(store.prepareGoalAssignment(taskID: task))
         let second = try #require(store.saveGoal(id: nil, title: "Second", criteria: "Outcome", targetDay: nil))
+        #expect(store.setRepeat(task, weekdays: Array(1...7)))
         #expect(store.assignGoal(taskID: task, goalID: second))
+        #expect(timer.running?.taskID == task && timer.running?.goalIDAtStart == second)
+        #expect(repo.series[0].futureGoalID == second)
         #expect(store.addSession(taskID: task, date: clock.date.addingTimeInterval(-100000), milliseconds: 3000))
         #expect(store.goalTotal(first) == 2000); #expect(store.goalTotal(second) == 3000)
         #expect(store.total(task) == 6000)
         #expect(store.goalTransition(second, .archive))
-        #expect(store.start(task)); clock.advance(1); #expect(store.pause())
+        clock.advance(1); #expect(store.assignGoal(taskID: task, goalID: nil))
+        #expect(timer.running?.taskID == task && timer.running?.goalIDAtStart == nil)
+        #expect(repo.series[0].futureGoalID == nil)
         #expect(store.goalTotal(second) == 4000)
         #expect(repo.goals.first { $0.id == second }?.status == .archived)
-        let manual = repo.sessions[2]
-        #expect(store.editSession(taskID: task, sessionID: manual.id, milliseconds: 5000))
+        let manual = try #require(repo.sessions.first { $0.origin == .manual })
+        let edit = try #require(store.sessionForEditing(taskID: task, sessionID: manual.id))
+        #expect(store.editSession(edit, correction: .total(5000)))
         #expect(store.goalTotal(second) == 6000)
         #expect(store.deleteSession(taskID: task, sessionID: manual.id)); #expect(store.goalTotal(second) == 1000)
+        #expect(timer.running?.taskID == task)
+        let document = try BackupDocument.decode(BackupDocument(snapshot: repo.snapshot()).encode())
+        let imported = try document.validatedSnapshot()
+        #expect(imported.sessions.filter { $0.endReason == .goalChanged }.count == 3)
         #expect(store.delete(id: task)); #expect(store.goalTotal(first) == 2000)
         #expect(store.permanentlyDelete(task)); #expect(store.goalTotal(first) == 0); #expect(store.goalTotal(second) == 0)
     }
     @Test func failureRollbackAndReloadOnlyRecovery() throws {
         let (repo, clock, timer, store, task, goal) = try fixture()
         #expect(store.start(task)); clock.advance(2)
-        repo.failWrite = true
-        #expect(!store.prepareGoalAssignment(taskID: task)); #expect(timer.running != nil)
-        #expect(!store.goalTransition(goal, .archive)); #expect(repo.goals[0].status == .active)
-        repo.failWrite = false
-        #expect(store.prepareGoalAssignment(taskID: task)); #expect(timer.running == nil)
+        let original = try repo.snapshot()
         repo.failWrite = true
         #expect(!store.assignGoal(taskID: task, goalID: goal)); #expect(repo.items[0].goalID == nil)
+        #expect(try repo.snapshot() == original)
+        #expect(timer.running == original.sessions[0])
         repo.failWrite = false; repo.failFetchAfterWrite = true
         #expect(store.assignGoal(taskID: task, goalID: goal)); #expect(store.unavailable)
+        #expect(timer.running?.goalIDAtStart == goal)
         #expect(!store.assignGoal(taskID: task, goalID: goal))
         repo.failFetchAfterWrite = false; repo.failFetch = false
         let writes = repo.writes
         store.reload(); #expect(!store.unavailable); #expect(repo.writes == writes)
         #expect(repo.items[0].goalID == goal)
         #expect(repo.sessions[0].accumulatedMilliseconds == 2000); #expect(repo.sessions[0].goalIDAtStart == nil)
+        #expect(repo.sessions.count == 2 && timer.running?.id == repo.sessions[1].id)
     }
-    @Test func cancellationAndUnrelatedRunningTaskKeepTimerAndHistory() throws {
+    @Test func sameGoalAndUnrelatedTaskEditsKeepRunningSession() throws {
         let (repo, clock, timer, store, task, goal) = try fixture()
         #expect(store.start(task)); clock.advance(2)
         let other = repo.items[1].id
         #expect(store.assignGoal(taskID: other, goalID: goal)); #expect(timer.running?.taskID == task)
-        #expect(store.prepareGoalAssignment(taskID: task))
-        // Cancelling after a required pause performs no assignment and never resumes.
-        #expect(timer.running == nil); #expect(repo.items.first { $0.id == task }?.goalID == nil)
-        #expect(repo.sessions[0].accumulatedMilliseconds == 2000)
+        let writes = repo.writes
+        #expect(store.assignGoal(taskID: task, goalID: nil)); #expect(repo.writes == writes)
+        #expect(timer.running?.id == repo.sessions[0].id)
+        #expect(store.rename(id: other, title: "Renamed linked task"))
+        #expect(repo.items.first { $0.id == other }?.goalID == goal)
+        store.reload()
+        #expect(store.items.first { $0.id == other }?.title == "Renamed linked task")
         #expect(store.setCompleted(id: other, isCompleted: true))
         #expect(store.assignGoal(taskID: other, goalID: nil))
         #expect(repo.items.first { $0.id == other }?.isCompleted == true)
@@ -158,7 +171,7 @@ import Testing
         #expect(store.saveMilestone(goalID: goal, id: nil, title: "M"))
         let snapshot = try repo.snapshot()
         let document = BackupDocument(snapshot: snapshot)
-        #expect(document.formatVersion == 6)
+        #expect(document.formatVersion == 8)
         #expect(try BackupDocument.decode(document.encode()).validatedSnapshot() == snapshot)
         for version in 1...3 {
             var json = try #require(JSONSerialization.jsonObject(with: document.encode()) as? [String: Any])

@@ -30,14 +30,13 @@ struct Milestone: Identifiable, Equatable, Codable, Sendable {
 }
 
 enum GoalError: LocalizedError {
-    case invalidTitle, invalidCriteria, invalidMilestone, missing, running
+    case invalidTitle, invalidCriteria, invalidMilestone, missing
     var errorDescription: String? {
         switch self {
         case .invalidTitle: "Enter a single-line goal title of 1–120 characters."
         case .invalidCriteria: "Enter a success criterion of 1–500 characters."
         case .invalidMilestone: "Enter a single-line milestone title of 1–200 characters."
         case .missing: "This goal or milestone is no longer available. Reload and try again."
-        case .running: "Pause this task before changing its goal. Recorded time will keep its original attribution."
         }
     }
 }
@@ -85,7 +84,7 @@ extension TaskSnapshot {
     }
 }
 
-struct GoalProgressService {
+struct GoalProgressService: Equatable {
     struct Progress: Equatable {
         var completed = 0
         var count = 0

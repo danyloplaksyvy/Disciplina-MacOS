@@ -1,5 +1,15 @@
 import Foundation
 
+struct SessionEditingSnapshot {
+    let session: WorkSession
+    let calendar: Calendar
+}
+
+enum SessionCorrection {
+    case total(Int64)
+    case daily([UUID: Int64])
+}
+
 struct SessionDuration: Equatable {
     var hours: String
     var minutes: String
@@ -25,11 +35,11 @@ struct SessionDuration: Equatable {
 }
 
 enum SessionEditError: LocalizedError {
-    case invalidDuration, running, missing
+    case invalidDuration, changed, missing
     var errorDescription: String? {
         switch self {
         case .invalidDuration: "Enter valid hours, minutes (0–59), and seconds (0–59). The duration must fit the supported range."
-        case .running: "Pause this task before changing its work sessions."
+        case .changed: "This session was edited elsewhere. Reopen the editor to see the latest duration."
         case .missing: "This task or session is no longer available. Reload and try again."
         }
     }

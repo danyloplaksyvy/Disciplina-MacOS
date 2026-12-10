@@ -37,51 +37,72 @@ import Testing
         #expect(repo.sessions.isEmpty)
         #expect(repo.items[0].status == .completed)
     }
-    @Test func editorPausesOnlyItsTaskAndDoesNotResume() throws {
+    @Test func correctingActiveTimePreservesTimeSpentEditing() throws {
         let (repo, clock, timer, a, b) = try TimerTests().fixture()
         let store = TaskStore(service: TaskService(repository: repo), timer: timer)
         #expect(store.start(a)); clock.advance(2)
-        #expect(store.prepareSessionEditor(taskID: b))
-        #expect(timer.running?.taskID == a)
+        let id = try #require(timer.running?.id)
+        let edit = try #require(store.sessionForEditing(taskID: a, sessionID: id))
+        #expect(edit.session.accumulatedMilliseconds == 2000)
+        #expect(timer.running?.id == id)
         #expect(store.addSession(taskID: b, date: clock.date, milliseconds: 5000))
-        #expect(timer.running?.taskID == a)
-        #expect(store.prepareSessionEditor(taskID: a))
-        #expect(timer.running == nil)
-        #expect(store.total(a) == 2000)
-        #expect(store.deletedIDs.isEmpty)
+        #expect(store.addSession(taskID: a, date: clock.date, milliseconds: 5000))
+        clock.advance(5); timer.tick(); clock.advance(2)
+        #expect(store.editSession(edit, correction: .total(1000)))
+        #expect(timer.running?.id == id && timer.elapsedMilliseconds == 8000)
+        #expect(store.total(a) == 13000 && store.total(b) == 5000)
+        clock.advance(1); timer.tick()
+        #expect(store.total(a) == 14000)
+        let past = try #require(repo.sessions.first { $0.taskID == a && $0.origin == .manual })
+        let pastEdit = try #require(store.sessionForEditing(taskID: a, sessionID: past.id))
+        #expect(store.editSession(pastEdit, correction: .total(3000)))
+        #expect(store.total(a) == 12000 && timer.running?.id == id)
+        #expect(store.deleteSession(taskID: a, sessionID: past.id))
+        #expect(store.total(a) == 9000 && timer.running?.id == id)
     }
     @Test func failedSessionWritesAreAtomicAndKeepTotals() throws {
         let (repo, clock, timer, a, _) = try TimerTests().fixture()
         let store = TaskStore(service: TaskService(repository: repo), timer: timer)
-        #expect(store.addSession(taskID: a, date: clock.date, milliseconds: 2000))
-        let id = repo.sessions[0].id
+        #expect(store.start(a)); clock.advance(2)
+        let id = try #require(timer.running?.id)
+        let edit = try #require(store.sessionForEditing(taskID: a, sessionID: id))
         let before = try repo.snapshot()
+        clock.advance(1); timer.tick()
         repo.failWrite = true
-        #expect(!store.editSession(taskID: a, sessionID: id, milliseconds: 1000))
+        #expect(!store.editSession(edit, correction: .total(1000)))
         #expect(!store.deleteSession(taskID: a, sessionID: id))
         #expect(!store.addSession(taskID: a, date: clock.date, milliseconds: 500))
         #expect(try repo.snapshot() == before)
-        #expect(store.total(a) == 2000)
+        #expect(store.total(a) == 3000 && timer.running?.id == id)
+        repo.failWrite = false
+        #expect(store.editSession(edit, correction: .total(1000)))
+        #expect(store.total(a) == 2000 && timer.running?.id == id)
+        #expect(store.deleteSession(taskID: a, sessionID: id))
+        #expect(timer.running?.taskID == a && timer.running?.id != id)
+        #expect(store.total(a) == 0 && repo.sessions.count == 1)
     }
-    @Test func pauseRefreshFailureDoesNotOpenEditorOrRepeatMutation() throws {
+    @Test func committedCorrectionSurvivesRefreshFailureWithoutBeingRepeated() throws {
         let (repo, clock, timer, a, _) = try TimerTests().fixture()
         let store = TaskStore(service: TaskService(repository: repo), timer: timer)
         #expect(store.start(a)); clock.advance(2)
+        let id = try #require(timer.running?.id)
+        let edit = try #require(store.sessionForEditing(taskID: a, sessionID: id))
+        clock.advance(3)
         repo.failFetchAfterWrite = true
-        #expect(!store.prepareSessionEditor(taskID: a))
-        #expect(timer.running == nil)
+        #expect(store.editSession(edit, correction: .total(1000)))
+        #expect(timer.running?.id == id)
         #expect(store.unavailable)
+        #expect(!store.editSession(edit, correction: .total(1000)))
         repo.failFetch = false; repo.failFetchAfterWrite = false
         store.reload()
-        #expect(store.prepareSessionEditor(taskID: a))
-        #expect(store.total(a) == 2000)
+        #expect(store.total(a) == 4000 && timer.running?.id == id)
         #expect(repo.sessions.count == 1)
     }
-    @Test func rejectsOverflowAndRunningSessionEdits() throws {
+    @Test func rejectsOverflowAndInvalidRunningSessionCorrections() throws {
         let (repo, clock, timer, a, _) = try TimerTests().fixture()
         #expect(throws: (any Error).self) { try timer.addSession(taskID: a, date: clock.date, milliseconds: 0) }
         try timer.start(taskID: a)
-        #expect(throws: (any Error).self) { try timer.editSession(taskID: a, sessionID: repo.sessions[0].id, milliseconds: 10) }
+        #expect(throws: SessionEditError.invalidDuration) { try timer.editSession(taskID: a, sessionID: repo.sessions[0].id, milliseconds: -1) }
         try timer.pause()
         try timer.addSession(taskID: a, date: clock.date, milliseconds: Int64.max)
         #expect(throws: (any Error).self) { try timer.addSession(taskID: a, date: clock.date, milliseconds: 1) }
@@ -102,7 +123,7 @@ import Testing
         try timer.editSession(taskID: a, sessionID: repo.sessions[1].id, milliseconds: 2000)
         let current = try repo.snapshot()
         let decoded = try BackupDocument.decode(BackupDocument(snapshot: current).encode())
-        #expect(decoded.formatVersion == 6)
+        #expect(decoded.formatVersion == 8)
         #expect(try decoded.validatedSnapshot() == current)
     }
     @Test func structureRevisionIgnoresTicksAndFailedMutations() throws {
