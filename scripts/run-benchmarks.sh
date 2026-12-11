@@ -10,6 +10,11 @@
 # Mac) and tight enough to catch a list that rebuilds every row: that made search
 # typing take 5 s instead of 0.5 s. Override with SCROLL_MIN_FPS, SCROLL_MAX_HITCH_MS
 # and SEARCH_MAX_MS.
+#
+# TASK_SCROLL_REPORT_ONLY=1 prints the task list scroll result without checking it. CI sets
+# it: scrolling a List reaches new rows constantly, and AppKit has each one sized by SwiftUI
+# ("automatic row heights"). That takes 1-2 ms per row on an M-series Mac and about 20 ms on
+# a hosted runner without a GPU, so CI measured 3-4 fps there against 118 fps on an M4.
 set -euo pipefail
 cd "$(dirname "$0")/.."
 derived="${BENCHMARK_DERIVED_DATA:-build/benchmarks}"
@@ -53,6 +58,10 @@ check() { # name, value, comparison, limit
 
 for target in tasks goal; do
   if run --scroll-benchmark "$target"; then
+    if [[ "$target" == tasks && "${TASK_SCROLL_REPORT_ONLY:-}" == 1 ]]; then
+      echo "  info tasks scroll is reported, not checked (TASK_SCROLL_REPORT_ONLY=1)"
+      continue
+    fi
     check "$target scroll fps" "$(value fps)" ">=" "$min_fps"
     check "$target scroll hitch ms/s" "$(value hitch_ms_per_s)" "<=" "$max_hitch"
   fi
