@@ -8,3 +8,4 @@ xcuserdata/
 *.xcresult
 *.app
 *.zip
+Config/Signing.local.xcconfig
