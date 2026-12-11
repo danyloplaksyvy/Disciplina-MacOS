@@ -62,7 +62,8 @@ jobs:
       matrix:
         appearance: [light, dark]
     runs-on: macos-26
-    timeout-minutes: 30
+    # About 55 UI tests take 35-40 minutes on a hosted runner.
+    timeout-minutes: 60
     steps:
       - uses: actions/checkout@v4
       - name: Set native system appearance
