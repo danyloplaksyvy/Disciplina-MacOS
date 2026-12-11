@@ -546,7 +546,11 @@ final class DisciplinaUITests: XCTestCase {
         app.buttons["navigate-tasks"].firstMatch.click()
         XCTAssertTrue(app.outlines["main-task-list"].firstMatch.waitForExistence(timeout: 5))
         XCTAssertTrue(app.statusItems.firstMatch.waitForExistence(timeout: 5))
-        app.typeKey("f", modifierFlags: .command)
+        // Send Command-F through a small element: typing at the app root snapshots the whole
+        // accessibility tree, all 10,000 rows, which takes about a minute and times out.
+        let showSearch = app.buttons["show-task-search"].firstMatch
+        XCTAssertTrue(showSearch.waitForExistence(timeout: 5))
+        showSearch.typeKey("f", modifierFlags: .command)
         XCTAssertTrue(taskSearch.waitForExistence(timeout: 5))
         taskSearch.typeText("Work 42-")
         XCTAssertTrue(app.staticTexts["100 of 10000 tasks · Local storage"].waitForExistence(timeout: 5))
