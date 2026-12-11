@@ -352,15 +352,29 @@ final class DisciplinaUITests: XCTestCase {
     }
 
     private func clickDetailButton(_ label: String) {
-        let pane = app.scrollViews["task-details"]
         let button = app.buttons[label].firstMatch
-        XCTAssertTrue(button.waitForExistence(timeout: 5))
-        for _ in 0..<12 {
-            let frame = button.frame
-            if frame.minY >= pane.frame.minY && frame.maxY <= pane.frame.maxY { break }
-            pane.scroll(byDeltaX: 0, deltaY: frame.midY > pane.frame.midY ? -150 : 150)
-        }
+        revealInDetails(button)
         button.click()
+    }
+
+    /// Scrolls the details pane until `element` is fully visible. Rows below the fold do not
+    /// exist yet (on a small screen, such as CI's 1024×768, the work sessions start there),
+    /// so a missing element means "scroll down", until it appears.
+    @discardableResult
+    private func revealInDetails(_ element: XCUIElement) -> Bool {
+        let pane = app.scrollViews["task-details"]
+        _ = element.waitForExistence(timeout: 1)
+        for _ in 0..<12 {
+            if element.exists {
+                let frame = element.frame
+                if frame.minY >= pane.frame.minY && frame.maxY <= pane.frame.maxY { return true }
+                pane.scroll(byDeltaX: 0, deltaY: frame.midY > pane.frame.midY ? -150 : 150)
+            } else {
+                pane.scroll(byDeltaX: 0, deltaY: -150)
+                _ = element.waitForExistence(timeout: 0.5)
+            }
+        }
+        return element.exists
     }
 
     private func expectMenuBarStatus(_ label: String) {
@@ -469,6 +483,11 @@ final class DisciplinaUITests: XCTestCase {
         field.click(); field.typeText("Write notes\n")
         let task = pane.staticTexts["Write notes"]
         XCTAssertTrue(task.waitForExistence(timeout: 5))
+        // Keep the drop point well above the pane's bottom edge, where dragging auto-scrolls.
+        // On a small screen (CI's 1024x768) the new task otherwise sits near that edge.
+        for _ in 0..<6 where task.frame.maxY > pane.frame.maxY - 160 {
+            pane.scroll(byDeltaX: 0, deltaY: -150)
+        }
         // While dragging, empty groups appear as "Mark In Progress" (left) and "Mark Completed" (right) below the list.
         let start = task.coordinate(withNormalizedOffset: CGVector(dx: 0.3, dy: 0.5))
         let toRight = pane.frame.maxX - 150 - (task.frame.minX + task.frame.width * 0.3)
@@ -1143,7 +1162,7 @@ final class DisciplinaUITests: XCTestCase {
         let minutes = sheet.textFields["duration-minutes"]
         minutes.click(); minutes.typeKey("a", modifierFlags: .command); minutes.typeText("2")
         sheet.buttons["Save"].click()
-        XCTAssertTrue(app.staticTexts["Manually added"].waitForExistence(timeout: 3))
+        XCTAssertTrue(revealInDetails(app.staticTexts["Manually added"]))
         XCTAssertTrue(app.staticTexts["00:02:00"].firstMatch.exists)
         clickDetailButton("Edit duration")
         let editMinutes = app.sheets.firstMatch.textFields["duration-minutes"]
@@ -1160,7 +1179,7 @@ final class DisciplinaUITests: XCTestCase {
         XCTAssertTrue(app.staticTexts["Manually added"].exists)
         clickDetailButton("Delete session…")
         app.sheets.firstMatch.buttons["Delete session"].click()
-        XCTAssertTrue(app.staticTexts["No work sessions yet."].waitForExistence(timeout: 3))
+        XCTAssertTrue(revealInDetails(app.staticTexts["No work sessions yet."]))
         clickDetailButton("Close details")
         XCTAssertFalse(close.exists)
         XCTAssertGreaterThan(list.frame.width, 650)

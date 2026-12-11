@@ -63,7 +63,15 @@ jobs:
     steps:
       - uses: actions/checkout@v4
       - name: Scroll and search benchmarks
-        run: scripts/run-benchmarks.sh
+        run: BENCHMARK_SAMPLE=1 scripts/run-benchmarks.sh
+      - if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: benchmark-evidence
+          path: |
+            build/benchmarks/*.log
+            build/benchmarks/*.sample.txt
+          retention-days: 14
   ui-tests:
     strategy:
       fail-fast: false

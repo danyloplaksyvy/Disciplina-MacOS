@@ -27,9 +27,17 @@ fi
 failures=0
 run() {
   # The app quits by itself after printing its result; the timeout catches a hang.
-  local line
-  line=$(perl -e 'alarm shift; exec @ARGV' 180 "$app" --ui-testing --seed-goals-performance --seed-running-timer "$@" 2>&1 \
-    | grep -E '^(SCROLL|SEARCH)_BENCHMARK' | tail -1 || true)
+  # With BENCHMARK_SAMPLE=1, a 5-second CPU sample is saved next to the build for each run.
+  local log="$derived/benchmark-$1-${2// /_}.log" pid line
+  mkdir -p "$derived"
+  perl -e 'alarm shift; exec @ARGV' 180 "$app" --ui-testing --seed-goals-performance --seed-running-timer "$@" >"$log" 2>&1 &
+  pid=$!
+  if [[ "${BENCHMARK_SAMPLE:-}" == 1 ]]; then
+    sleep 12  # launch, seeding and the start of the measurement
+    sample "$pid" 5 -file "${log%.log}.sample.txt" >/dev/null 2>&1 || true
+  fi
+  wait "$pid" || true
+  line=$(grep -E '^(SCROLL|SEARCH)_BENCHMARK' "$log" | tail -1 || true)
   if [[ -z "$line" ]]; then echo "FAIL $*: no result" >&2; failures=$((failures + 1)); return 1; fi
   echo "$line"
   RESULT="$line"
