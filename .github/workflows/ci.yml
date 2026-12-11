@@ -56,6 +56,14 @@ jobs:
             *.log
             *.xcresult
           retention-days: 14
+  benchmarks:
+    # Scrolling and search speed with 10,000 tasks, measured inside the app (no UI automation).
+    runs-on: macos-26
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+      - name: Scroll and search benchmarks
+        run: scripts/run-benchmarks.sh
   ui-tests:
     strategy:
       fail-fast: false

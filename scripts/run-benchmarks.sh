@@ -1,0 +1,57 @@
+#!/bin/bash
+# Performance checks against the 10,000-task fixture, measured inside the app.
+# Unlike UI tests they never take the mouse or keyboard: the app scrolls and types into
+# itself and prints one result line per benchmark. Each check fails above its limit.
+#
+#   scripts/run-benchmarks.sh            build an optimized profiling build, then run
+#   scripts/run-benchmarks.sh --no-build reuse the last build
+#
+# Limits are loose enough for a hosted CI runner (about half the speed of an M-series
+# Mac) and tight enough to catch a list that rebuilds every row: that made search
+# typing take 5 s instead of 0.5 s. Override with SCROLL_MIN_FPS, SCROLL_MAX_HITCH_MS
+# and SEARCH_MAX_MS.
+set -euo pipefail
+cd "$(dirname "$0")/.."
+derived="${BENCHMARK_DERIVED_DATA:-build/benchmarks}"
+app="$derived/Build/Products/Release/Disciplina.app/Contents/MacOS/Disciplina"
+min_fps="${SCROLL_MIN_FPS:-30}"
+max_hitch="${SCROLL_MAX_HITCH_MS:-400}"
+max_search="${SEARCH_MAX_MS:-4000}"
+
+if [[ "${1:-}" != "--no-build" ]]; then
+  xcodebuild build -project Disciplina.xcodeproj -scheme Disciplina -configuration Release \
+    -destination 'platform=macOS,arch=arm64' -derivedDataPath "$derived" \
+    CODE_SIGN_IDENTITY=- ARCHS=arm64 'SWIFT_ACTIVE_COMPILATION_CONDITIONS=$(inherited) SEARCH_PROFILING' -quiet
+fi
+
+failures=0
+run() {
+  # The app quits by itself after printing its result; the timeout catches a hang.
+  local line
+  line=$(perl -e 'alarm shift; exec @ARGV' 180 "$app" --ui-testing --seed-goals-performance --seed-running-timer "$@" 2>&1 \
+    | grep -E '^(SCROLL|SEARCH)_BENCHMARK' | tail -1 || true)
+  if [[ -z "$line" ]]; then echo "FAIL $*: no result" >&2; failures=$((failures + 1)); return 1; fi
+  echo "$line"
+  RESULT="$line"
+}
+value() { sed -nE "s/.* $1=([0-9.]+).*/\1/p" <<<"$RESULT"; }
+check() { # name, value, comparison, limit
+  if awk -v v="$2" -v l="$4" "BEGIN { exit !(v $3 l) }"; then
+    echo "  ok   $1 = $2 (limit $3 $4)"
+  else
+    echo "  FAIL $1 = $2 (limit $3 $4)" >&2; failures=$((failures + 1))
+  fi
+}
+
+for target in tasks goal; do
+  if run --scroll-benchmark "$target"; then
+    check "$target scroll fps" "$(value fps)" ">=" "$min_fps"
+    check "$target scroll hitch ms/s" "$(value hitch_ms_per_s)" "<=" "$max_hitch"
+  fi
+done
+if run --search-benchmark "Work 42-"; then
+  check "search typing total ms" "$(value total_ms)" "<=" "$max_search"
+fi
+
+if (( failures > 0 )); then echo "$failures benchmark check(s) failed" >&2; exit 1; fi
+echo "All benchmark checks passed"

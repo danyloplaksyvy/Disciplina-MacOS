@@ -624,44 +624,6 @@ final class DisciplinaUITests: XCTestCase {
         assertRow(anchor, staysIn: list, prefix: "Work 42-")
     }
 
-    // MARK: Scroll performance (10,000 tasks, running timer)
-
-    private func launchScrollPerformance() {
-        app.terminate()
-        app.launchArguments = ["--ui-testing", "--seed-goals-performance", "--seed-running-timer"]
-        app.launch()
-        XCTAssertTrue(app.outlines["main-task-list"].firstMatch.waitForExistence(timeout: 60))
-    }
-
-    private func measureScrolling(_ target: XCUIElement, label: String) {
-        let options = XCTMeasureOptions()
-        options.iterationCount = 3
-        options.invocationOptions = [.manuallyStop]
-        FileHandle.standardError.write(Data("SCROLL_PROFILE_BEGIN \(label)\n".utf8))
-        measure(metrics: [XCTOSSignpostMetric.scrollingAndDecelerationMetric, XCTCPUMetric(application: app), XCTClockMetric()],
-                options: options) {
-            for _ in 0..<12 { target.scroll(byDeltaX: 0, deltaY: -400) }
-            for _ in 0..<12 { target.scroll(byDeltaX: 0, deltaY: 400) }
-            stopMeasuring()
-        }
-        FileHandle.standardError.write(Data("SCROLL_PROFILE_END \(label)\n".utf8))
-    }
-
-    func testScrollingTaskListPerformance() {
-        launchScrollPerformance()
-        measureScrolling(app.outlines["main-task-list"].firstMatch, label: "tasks")
-    }
-
-    func testScrollingGoalDetailsPerformance() {
-        launchScrollPerformance()
-        openGoals()
-        let goal = app.buttons.matching(NSPredicate(format: "label BEGINSWITH %@", "Open goal Performance Goal")).firstMatch
-        XCTAssertTrue(goal.waitForExistence(timeout: 5)); goal.click()
-        let details = app.scrollViews["goal-details"].firstMatch
-        XCTAssertTrue(details.waitForExistence(timeout: 5))
-        measureScrolling(details, label: "goal")
-    }
-
     private var taskSearch: XCUIElement { app.searchFields["task-search"].firstMatch }
 
     private func selectFilter(_ group: String, value: String) {
