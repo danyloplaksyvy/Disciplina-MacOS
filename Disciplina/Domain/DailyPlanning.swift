@@ -1,24 +1,31 @@
 import Foundation
 
 struct DailyPlan: Equatable {
-    struct Earlier: Equatable, Identifiable {
-        let day: LocalDay
-        var tasks: [TodoItem]
-        var id: LocalDay { day }
+    struct Day: Equatable, Identifiable {
+        let id: LocalDay
+        var unfinished: [TodoItem] = []
+        var completed: [TodoItem] = []
     }
-    var today: [TodoItem] = []
-    var earlier: [Earlier] = []
-    var completed: [TodoItem] = []
+
+    let currentDay: LocalDay?
+    private(set) var days: [LocalDay: Day]
+    var today: [TodoItem] { currentDay.flatMap { days[$0]?.unfinished } ?? [] }
+    var completed: [TodoItem] { currentDay.flatMap { days[$0]?.completed } ?? [] }
+
     static func ordered(_ a: TodoItem, _ b: TodoItem) -> Bool {
         a.planOrder == b.planOrder ? a.id.uuidString < b.id.uuidString : (a.planOrder ?? 0) < (b.planOrder ?? 0)
     }
+
     init(tasks: [TodoItem] = [], day: LocalDay? = nil) {
-        guard let day else { return }
-        let planned = tasks.filter { $0.deletedAt == nil && $0.plannedDay != nil }.sorted(by: Self.ordered)
-        today = planned.filter { $0.plannedDay == day && !$0.isCompleted }
-        completed = planned.filter { $0.plannedDay == day && $0.isCompleted }
-        let past = Dictionary(grouping: planned.filter { $0.plannedDay! < day && !$0.isCompleted }, by: { $0.plannedDay! })
-        earlier = past.keys.sorted(by: >).map { Earlier(day: $0, tasks: past[$0]!) }
+        currentDay = day
+        var groups: [LocalDay: Day] = [:]
+        for task in tasks.filter({ $0.deletedAt == nil && $0.plannedDay != nil }).sorted(by: Self.ordered) {
+            guard let date = task.plannedDay else { continue }
+            if task.isCompleted { groups[date, default: Day(id: date)].completed.append(task) }
+            else { groups[date, default: Day(id: date)].unfinished.append(task) }
+        }
+        for key in groups.keys { groups[key]!.completed.sort(by: TodoItem.listOrdered) }
+        days = groups
     }
 }
 
@@ -64,45 +71,85 @@ final class PlanningService {
         }
         try repository.commit(state)
     }
+    func move(_ id: UUID, to day: LocalDay, before anchor: UUID?) throws {
+        _ = try day.date()
+        var state = try repository.snapshot()
+        guard let item = state.tasks.first(where: { $0.id == id && $0.deletedAt == nil }) else { throw TaskError.notFound }
+        if let anchor {
+            guard !item.isCompleted, state.tasks.contains(where: {
+                $0.id == anchor && $0.plannedDay == day && !$0.isCompleted && $0.deletedAt == nil
+            }) else { throw DataError.invalidSnapshot }
+            if anchor == id { return }
+        }
+
+        let before = state
+        state.movePlan(id, to: day, before: anchor)
+        if state != before { try repository.commit(state) }
+    }
+
     func reorder(day: LocalDay, ids: [UUID]) throws {
         var state = try repository.snapshot()
-        let current = DailyPlan(tasks: state.tasks, day: day).today.map(\.id)
+        let current = unfinishedIDs(in: state, day: day)
         guard ids.count == current.count, Set(ids) == Set(current) else { throw DataError.invalidSnapshot }
         guard ids != current else { return }
-        state.normalizePlan(day)
-        let selected = Set(ids)
-        let slots = state.tasks.filter { selected.contains($0.id) }.compactMap(\.planOrder).sorted()
-        let byID = Dictionary(uniqueKeysWithValues: state.tasks.indices.map { (state.tasks[$0].id, $0) })
-        for (position, id) in ids.enumerated() { state.tasks[byID[id]!].planOrder = slots[position] }
+        state.applyPlanOrder(ids, day: day)
         try repository.commit(state)
+    }
+
+    private func unfinishedIDs(in state: TaskSnapshot, day: LocalDay) -> [UUID] {
+        state.tasks.filter { $0.plannedDay == day && !$0.isCompleted && $0.deletedAt == nil }
+            .sorted(by: DailyPlan.ordered).map(\.id)
     }
 }
 
-/// A read-only scope projection; planning remains owned by the committed snapshot.
-struct PlannedTaskResults: Equatable {
-    var plan = DailyPlan()
-    var totalCount = 0
-    var unavailable = false
-    var canReorderToday = false
-    var matchedIDs: Set<UUID> {
-        Set(plan.today.map(\.id) + plan.earlier.flatMap { $0.tasks.map(\.id) } + plan.completed.map(\.id))
-    }
+struct TaskListResults: Equatable {
+    private(set) var plannedDays: [LocalDay: DailyPlan.Day] = [:]
+    private(set) var groups: [TaskDayGroup] = []
+    private(set) var matchedIDs: Set<UUID> = []
+    private(set) var totalCount = 0
+    private var reorderableDays: Set<LocalDay> = []
+    let unavailable: Bool
+
     var countLabel: String { unavailable ? "Task results unavailable" : "\(matchedIDs.count) of \(totalCount) tasks" }
-    func visibleIDs(earlierExpanded: Bool, completedExpanded: Bool, searching: Bool) -> Set<UUID> {
-        Set(plan.today.map(\.id)
-            + (earlierExpanded || searching ? plan.earlier.flatMap { $0.tasks.map(\.id) } : [])
-            + (completedExpanded || searching ? plan.completed.map(\.id) : []))
+    func canReorder(on day: LocalDay) -> Bool { reorderableDays.contains(day) }
+
+    func visibleIDs(today: LocalDay, collapsedDays: Set<LocalDay>, completedTodayExpanded: Bool, filtering: Bool) -> Set<UUID> {
+        if filtering { return matchedIDs }
+        var visible: Set<UUID> = []
+        for (day, group) in plannedDays where day == today || !collapsedDays.contains(day) {
+            visible.formUnion(group.unfinished.map(\.id))
+            if day != today || completedTodayExpanded { visible.formUnion(group.completed.map(\.id)) }
+        }
+        for group in groups where !collapsedDays.contains(group.id) {
+            visible.formUnion(group.inProgress.map(\.id))
+            visible.formUnion(group.todo.map(\.id))
+            visible.formUnion(group.completed.map(\.id))
+        }
+        return visible
     }
-    init(plan source: DailyPlan = DailyPlan(), query: TaskQuery = TaskQuery(), unavailable: Bool = false) {
+
+    init(groups source: [TaskDayGroup] = [], plan: DailyPlan = DailyPlan(), query: TaskQuery = TaskQuery(), unavailable: Bool = false) {
         self.unavailable = unavailable
         guard !unavailable else { return }
-        totalCount = source.today.count + source.earlier.reduce(0) { $0 + $1.tasks.count } + source.completed.count
-        plan.today = source.today.filter { query.matches($0) }
-        canReorderToday = plan.today.count == source.today.count
-        plan.completed = source.completed.filter { query.matches($0) }
-        plan.earlier = source.earlier.compactMap { group in
-            let tasks = group.tasks.filter { query.matches($0) }
-            return tasks.isEmpty ? nil : DailyPlan.Earlier(day: group.day, tasks: tasks)
+        let matches = query.project(source)
+        totalCount = matches.totalCount
+        matchedIDs = matches.visibleIDs
+
+        for (day, group) in plan.days {
+            let unfinished = group.unfinished.filter { matchedIDs.contains($0.id) }
+            let completed = group.completed.filter { matchedIDs.contains($0.id) }
+            if unfinished.count == group.unfinished.count { reorderableDays.insert(day) }
+            if !unfinished.isEmpty || !completed.isEmpty {
+                plannedDays[day] = DailyPlan.Day(id: day, unfinished: unfinished, completed: completed)
+            }
+        }
+
+        groups = matches.groups.compactMap { day in
+            var day = day
+            day.inProgress.removeAll { $0.plannedDay != nil }
+            day.todo.removeAll { $0.plannedDay != nil }
+            day.completed.removeAll { $0.plannedDay != nil }
+            return day.inProgress.isEmpty && day.todo.isEmpty && day.completed.isEmpty ? nil : day
         }
     }
 }

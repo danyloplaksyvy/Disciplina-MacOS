@@ -4,8 +4,8 @@ import Testing
 
 @Suite @MainActor struct TaskSearchTests {
     private let now = Date(timeIntervalSince1970: 1_790_000_000)
-    private func task(_ title: String, status: TaskStatus = .todo, goal: UUID? = nil, deleted: Bool = false) -> TodoItem {
-        TodoItem(id: UUID(), title: title, createdAt: now, updatedAt: now,
+    private func task(_ title: String, status: TaskStatus = .todo, goal: UUID? = nil, deleted: Bool = false, createdAt: Date? = nil) -> TodoItem {
+        TodoItem(id: UUID(), title: title, createdAt: createdAt ?? now, updatedAt: now,
                  completedAt: status == .completed ? now : nil, status: status,
                  deletedAt: deleted ? now : nil, goalID: goal)
     }
@@ -101,31 +101,63 @@ import Testing
         for _ in 0..<20 { _ = TaskQuery(text: "work 99").project(input) }
         print("SEARCH_BENCHMARK 10000 tasks, 20 projections: \(start.duration(to: .now))")
     }
-    @Test func plannedProjectionPreservesOrderAndExpandsMatchesWithoutMutatingPlan() {
+    @Test func unifiedProjectionPartitionsTasksAndPreservesPlanOrder() {
         let day = LocalDay(now), prior = LocalDay(now.addingTimeInterval(-86400)), goal = UUID()
-        var a = task("Café first", goal: goal); a.plannedDay = day; a.planOrder = 1
+        var a = task("Café first", goal: goal, createdAt: now.addingTimeInterval(-86400)); a.plannedDay = day; a.planOrder = 1
         var b = task("Café second", goal: goal); b.plannedDay = day; b.planOrder = 0
         var old = task("Café earlier", goal: goal); old.plannedDay = prior; old.planOrder = 0
         var done = task("Café completed", status: .completed, goal: goal); done.plannedDay = day; done.planOrder = 2
-        let source = DailyPlan(tasks: [a, b, old, done, task("Unplanned")], day: day)
-        let result = PlannedTaskResults(plan: source, query: TaskQuery(text: "CAFE", goal: .goal(goal)))
-        #expect(result.plan.today.map(\.id) == [b.id, a.id])
-        #expect(result.countLabel == "4 of 4 tasks")
-        #expect(result.canReorderToday)
-        #expect(!PlannedTaskResults(plan: source, query: TaskQuery(text: "first")).canReorderToday)
-        #expect(result.visibleIDs(earlierExpanded: false, completedExpanded: false, searching: false) == [a.id, b.id])
-        #expect(result.visibleIDs(earlierExpanded: false, completedExpanded: false, searching: true) == [a.id, b.id, old.id, done.id])
-        #expect(PlannedTaskResults(plan: source, query: TaskQuery(status: .completed)).matchedIDs == [done.id])
+        let unplanned = task("Unplanned")
+        let tasks = [a, b, old, done, unplanned]
+        let input = groups(tasks)
+        let source = DailyPlan(tasks: tasks, day: day)
+        let result = TaskListResults(groups: input, plan: source, query: TaskQuery(text: "CAFE", goal: .goal(goal)))
+        #expect(result.plannedDays[day]?.unfinished.map(\.id) == [b.id, a.id])
+        #expect(result.plannedDays[day]?.completed.map(\.id) == [done.id])
+        #expect(result.plannedDays[prior]?.unfinished.map(\.id) == [old.id])
+        #expect(result.groups.isEmpty)
+        #expect(result.countLabel == "4 of 5 tasks")
+        #expect(result.canReorder(on: day))
+        #expect(!TaskListResults(groups: input, plan: source, query: TaskQuery(text: "first")).canReorder(on: day))
+        #expect(result.visibleIDs(today: day, collapsedDays: [prior], completedTodayExpanded: false, filtering: false) == [a.id, b.id])
+        #expect(result.visibleIDs(today: day, collapsedDays: [prior], completedTodayExpanded: false, filtering: true) == [a.id, b.id, old.id, done.id])
+        #expect(TaskListResults(groups: input, plan: source, query: TaskQuery(status: .completed)).matchedIDs == [done.id])
         #expect(source.today.map(\.id) == [b.id, a.id])
     }
-    @Test func unavailablePlannedProjectionHidesStaleDataAndCounts() {
+
+    @Test func unifiedProjectionMovesRowsAcrossSectionsAfterCommittedChangesAndRollover() throws {
+        let repository = MemoryRepository()
+        let store = TaskStore(service: TaskService(repository: repository, now: { now }))
+        store.calendarChanged(now: now)
+        #expect(store.create(title: "Unplanned"))
+        let id = try #require(store.items.first?.id)
+        #expect(store.removeFromPlan(id))
+        func project() -> TaskListResults { TaskListResults(groups: store.dayGroups, plan: store.dailyPlan) }
+        #expect(project().groups.flatMap(\.todo).map(\.id) == [id])
+        #expect(store.planToday(id))
+        #expect(project().plannedDays[store.today]?.unfinished.map(\.id) == [id] && project().groups.isEmpty)
+        #expect(store.setCompleted(id: id, isCompleted: true))
+        #expect(project().plannedDays[store.today]?.completed.map(\.id) == [id])
+        #expect(project().plannedDays[store.today]?.unfinished.isEmpty == true)
+        #expect(store.setCompleted(id: id, isCompleted: false))
+        #expect(store.removeFromPlan(id))
+        #expect(project().groups.flatMap(\.todo).map(\.id) == [id] && project().plannedDays.isEmpty)
+        #expect(store.planToday(id))
+        store.calendarChanged(now: now.addingTimeInterval(86_400))
+        #expect(project().plannedDays[store.today] == nil)
+        #expect(project().plannedDays[store.yesterday]?.unfinished.map(\.id) == [id])
+        #expect(project().countLabel == "1 of 1 tasks")
+    }
+
+    @Test func unavailableUnifiedProjectionHidesStaleDataAndCounts() {
         var value = task("Work"); value.plannedDay = LocalDay(now); value.planOrder = 0
         let plan = DailyPlan(tasks: [value], day: LocalDay(now))
-        let result = PlannedTaskResults(plan: plan, unavailable: true)
+        let input = groups([value])
+        let result = TaskListResults(groups: input, plan: plan, unavailable: true)
         #expect(result.matchedIDs.isEmpty)
-        #expect(!result.canReorderToday)
+        #expect(!result.canReorder(on: LocalDay(now)))
         #expect(result.countLabel == "Task results unavailable")
-        #expect(PlannedTaskResults(plan: plan).matchedIDs == [value.id])
+        #expect(TaskListResults(groups: input, plan: plan).matchedIDs == [value.id])
     }
 
 }

@@ -2,20 +2,22 @@ import SwiftUI
 
 struct SessionEditorRequest: Identifiable {
     let id = UUID()
-    let session: WorkSession?
+    let snapshot: SessionEditingSnapshot?
 }
 
 struct SessionEditorView: View {
     let taskID: UUID
-    let session: WorkSession?
+    let snapshot: SessionEditingSnapshot?
     let store: TaskStore
     @Environment(\.dismiss) private var dismiss
     @State private var duration: SessionDuration
     @State private var date = Date()
     @State private var daily: [SessionDuration]
     @State private var validationError: String?
-    init(taskID: UUID, session: WorkSession?, store: TaskStore) {
-        self.taskID = taskID; self.session = session; self.store = store
+    private var session: WorkSession? { snapshot?.session }
+    init(taskID: UUID, snapshot: SessionEditingSnapshot?, store: TaskStore) {
+        self.taskID = taskID; self.snapshot = snapshot; self.store = store
+        let session = snapshot?.session
         _daily = State(initialValue: (session?.allocations ?? []).map { SessionDuration(milliseconds: $0.milliseconds) })
         _duration = State(initialValue: SessionDuration(milliseconds: session?.accumulatedMilliseconds ?? 0))
     }
@@ -38,8 +40,10 @@ struct SessionEditorView: View {
                 field("Minutes", text: $duration.minutes)
                 field("Seconds", text: $duration.seconds)
             } }
-            Text(session == nil ? "This records a manually entered duration, not a measured interval." : "Recorded dates stay unchanged. The timer will remain paused.")
-                .font(.caption).foregroundStyle(.secondary)
+            if let session, session.endedAt == nil {
+                Text("This corrects the time shown when the editor opened. The timer keeps counting.")
+                    .font(.caption).foregroundStyle(.secondary)
+            }
             if let validationError { Text(validationError).foregroundStyle(.red).accessibilityIdentifier("duration-error") }
             StoreErrorView(store: store)
             HStack {
@@ -65,17 +69,18 @@ struct SessionEditorView: View {
     }
     private func save() {
         do {
-            if let session, let values = session.allocations, values.count > 1 {
+            if let snapshot, let values = snapshot.session.allocations, values.count > 1 {
                 var amounts: [UUID: Int64] = [:]
                 for (i, value) in values.enumerated() { amounts[value.id] = daily[i] == SessionDuration(milliseconds: value.milliseconds) ? value.milliseconds : try daily[i].milliseconds() }
-                if store.editDailySession(taskID: taskID, sessionID: session.id, amounts: amounts) { dismiss() }
+                if store.editSession(snapshot, correction: .daily(amounts)) { dismiss() }
                 return
             }
             let parsed = try duration.milliseconds()
             let saved: Bool
-            if let session {
-                let value = duration == SessionDuration(milliseconds: session.accumulatedMilliseconds) ? session.accumulatedMilliseconds : parsed
-                saved = store.editSession(taskID: taskID, sessionID: session.id, milliseconds: value)
+            if let snapshot {
+                let original = snapshot.session.accumulatedMilliseconds
+                let value = duration == SessionDuration(milliseconds: original) ? original : parsed
+                saved = store.editSession(snapshot, correction: .total(value))
             } else {
                 guard parsed > 0 else { throw SessionEditError.invalidDuration }
                 saved = store.addSession(taskID: taskID, date: date, milliseconds: parsed)
@@ -93,11 +98,12 @@ struct TaskDetailSplit<ListContent: View, DetailContent: View>: View {
     @State private var fraction: CGFloat = 0.55
     @State private var dragOrigin: CGFloat?
     var body: some View {
+        let listContent = list()
         GeometryReader { geometry in
             let usable = max(660, geometry.size.width - 9)
             let width = min(max(360, usable * fraction), usable - 300)
             HStack(spacing: 0) {
-                list().frame(width: showsDetails ? width : geometry.size.width)
+                listContent.frame(width: showsDetails ? width : geometry.size.width)
                 if showsDetails {
                     Divider().frame(width: 9).contentShape(Rectangle())
                         .gesture(DragGesture(minimumDistance: 0).onChanged { value in

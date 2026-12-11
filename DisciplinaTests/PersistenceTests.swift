@@ -5,6 +5,13 @@ import Testing
 
 @Suite @MainActor
 struct PersistenceTests {
+    /// These tests run inside the host app, which `AppDependencies.load()` must keep
+    /// on an in-memory store rather than the user's real sandbox store.
+    @Test func hostedUnitTestsRunTheHostAppInTestingMode() {
+        #expect(ProcessInfo.processInfo.environment["XCTestConfigurationFilePath"] != nil)
+        #expect(AppDependencies.isTestEnvironment)
+    }
+
     @Test func crudMapping() throws {
         let persistence = try PersistenceController(inMemory: true)
         let repo = SwiftDataTaskRepository(context: persistence.container.mainContext)
@@ -55,7 +62,7 @@ struct PersistenceTests {
         try repo.delete(id: id)
         let reopened = try PersistenceController(url: url)
         #expect(try SwiftDataTaskRepository(context: reopened.container.mainContext).fetchAll().isEmpty)
-        #expect(TaskMigrationPlan.schemas.count == 7)
+        #expect(TaskMigrationPlan.schemas.count == 9)
     }
     @Test(arguments: [0, 2, 1000]) func migratesRealV1StoreAndKeepsOriginal(count: Int) throws {
         let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
@@ -263,6 +270,71 @@ struct PersistenceTests {
         #expect(try old.mainContext.fetch(FetchDescriptor<TaskSchemaV6.TaskRecord>()).first?.item == task)
     }
 
+    @Test func migratesV7AndReopensSavedTaskTypes() throws {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let location = try StoreLocation(root: root)
+        let original = try location.newURL()
+        let date = Date(timeIntervalSince1970: 1_790_000_000)
+        let seriesID = UUID()
+        let task = TodoItem(id: UUID(), title: "V7 plan", createdAt: date, updatedAt: date, completedAt: nil,
+                            seriesID: seriesID, plannedDay: LocalDay(date), planOrder: 0)
+        let series = RecurrenceSeries(id: seriesID, title: task.title, weekdays: [2, 4], currentTaskID: task.id)
+        let session = WorkSession(id: UUID(), taskID: task.id, startedAt: date, endedAt: date,
+                                  accumulatedMilliseconds: 1234, lastCheckpointAt: date, endReason: .paused)
+        let schema = Schema(versionedSchema: TaskSchemaV7.self)
+        let old = try ModelContainer(for: schema, configurations: [ModelConfiguration(schema: schema, url: original, cloudKitDatabase: .none)])
+        old.mainContext.insert(TaskSchemaV7.TaskRecord(task))
+        old.mainContext.insert(TaskSchemaV7.SessionRecord(session))
+        old.mainContext.insert(try TaskSchemaV7.SeriesRecord(series))
+        try old.mainContext.save()
+        let manifest = root.appendingPathComponent("Disciplina-store.json")
+        let bytes = try JSONSerialization.data(withJSONObject: ["directory": original.deletingLastPathComponent().lastPathComponent, "schemaVersion": 7])
+        try bytes.write(to: manifest)
+        #expect(throws: (any Error).self) { _ = try location.open { throw CocoaError(.fileWriteOutOfSpace) } }
+        #expect(try Data(contentsOf: manifest) == bytes)
+        let migrated = try location.open()
+        #expect(migrated.url != original)
+        let repo = SwiftDataTaskRepository(context: migrated.container.mainContext)
+        #expect(try repo.snapshot() == TaskSnapshot(tasks: [task], sessions: [session], series: [series]))
+        try TaskService(repository: repo, now: { date }).setType(taskID: task.id, type: .work)
+        let saved = try repo.snapshot()
+        #expect(saved.tasks[0].taskType == .work && saved.series[0].futureTaskType == .work)
+        let reopened = try location.open()
+        #expect(try SwiftDataTaskRepository(context: reopened.container.mainContext).snapshot() == saved)
+        #expect(try old.mainContext.fetch(FetchDescriptor<TaskSchemaV7.TaskRecord>()).first?.item == task)
+    }
+
+    @Test func migratesV8AndPersistsManualListOrder() throws {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let location = try StoreLocation(root: root)
+        let original = try location.newURL()
+        let date = Date(timeIntervalSince1970: 1_790_000_000)
+        let older = TodoItem(id: UUID(), title: "Older", createdAt: date, updatedAt: date, completedAt: nil, taskType: .work)
+        let newer = TodoItem(id: UUID(), title: "Newer", createdAt: date.addingTimeInterval(60), updatedAt: date, completedAt: nil)
+        let schema = Schema(versionedSchema: TaskSchemaV8.self)
+        let old = try ModelContainer(for: schema, configurations: [ModelConfiguration(schema: schema, url: original, cloudKitDatabase: .none)])
+        old.mainContext.insert(TaskSchemaV8.TaskRecord(older))
+        old.mainContext.insert(TaskSchemaV8.TaskRecord(newer))
+        try old.mainContext.save()
+        let manifest = root.appendingPathComponent("Disciplina-store.json")
+        try JSONSerialization.data(withJSONObject: ["directory": original.deletingLastPathComponent().lastPathComponent, "schemaVersion": 8]).write(to: manifest)
+        let migrated = try location.open()
+        #expect(migrated.url != original)
+        let repo = SwiftDataTaskRepository(context: migrated.container.mainContext)
+        // Unmoved tasks keep their recency order: newest first.
+        #expect(try repo.snapshot().tasks.sorted(by: TodoItem.listOrdered).map(\.id) == [newer.id, older.id])
+        let timer = TimerCoordinator(repository: repo, sample: { TimeSample(awake: 0, continuous: 0, date: date) })
+        try timer.applyDrop(TaskDropAction(id: older.id, listOrder: [older.id, newer.id]))
+        let saved = try repo.snapshot()
+        #expect(saved.tasks.sorted(by: TodoItem.listOrdered).map(\.id) == [older.id, newer.id])
+        let reopened = try location.open()
+        #expect(try SwiftDataTaskRepository(context: reopened.container.mainContext).snapshot() == saved)
+        let restored = try BackupDocument.decode(BackupDocument(snapshot: saved).encode()).validatedSnapshot()
+        #expect(restored == saved)
+    }
+
     @Test func goalsPersistRollbackAndRestoreTogether() throws {
         let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
         defer { try? FileManager.default.removeItem(at: root) }
@@ -296,6 +368,70 @@ struct PersistenceTests {
         let restored = try location.restore(decoded, currentURL: persistence.url)
         #expect(try SwiftDataTaskRepository(context: restored.container.mainContext).snapshot() == before)
         #expect(try location.open().url == restored.url)
+    }
+
+    @Test func runningTaskEditsPersistAcrossStoreReopen() throws {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let location = try StoreLocation(root: root)
+        let initialGoal: UUID, newGoal: UUID, taskID: UUID
+        do {
+            let persistence = try location.open()
+            let repo = SwiftDataTaskRepository(context: persistence.container.mainContext)
+            let clock = FakeTime()
+            let timer = TimerCoordinator(repository: repo, sample: clock.sample)
+            let store = TaskStore(service: TaskService(repository: repo, now: { clock.date }), timer: timer)
+            initialGoal = try #require(store.saveGoal(id: nil, title: "Initial", criteria: "Result", targetDay: nil))
+            newGoal = try #require(store.saveGoal(id: nil, title: "New", criteria: "Result", targetDay: nil))
+            #expect(store.create(title: "Work", goalID: initialGoal))
+            taskID = try #require(store.items.first?.id)
+            #expect(store.start(taskID)); clock.advance(2)
+            #expect(store.rename(id: taskID, title: "Renamed work"))
+            #expect(store.assignGoal(taskID: taskID, goalID: newGoal)); clock.advance(3)
+            let session = try #require(timer.running?.id)
+            let snapshot = try #require(store.sessionForEditing(taskID: taskID, sessionID: session))
+            clock.advance(2)
+            #expect(store.editSession(snapshot, correction: .total(1000)))
+            #expect(store.pause(.appQuit))
+        }
+        let reopened = try location.open()
+        let repo = SwiftDataTaskRepository(context: reopened.container.mainContext)
+        let store = TaskStore(service: TaskService(repository: repo))
+        #expect(store.items.first?.title == "Renamed work" && store.items.first?.goalID == newGoal)
+        #expect(store.total(taskID) == 5000)
+        #expect(store.goalTotal(initialGoal) == 2000 && store.goalTotal(newGoal) == 3000)
+        #expect(store.sessions.first { $0.goalIDAtStart == initialGoal }?.endReason == .goalChanged)
+        #expect(store.sessions.first { $0.goalIDAtStart == newGoal }?.allocations?.first?.provenance == .corrected)
+    }
+
+    @Test func movedDatesAndOrderPersistAcrossStoreReopen() throws {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let location = try StoreLocation(root: root)
+        let now = Date(timeIntervalSince1970: 1_790_000_000)
+        let calendar = LocalDay.calendar(timeZone: TimeZone(secondsFromGMT: 0)!)
+        let yesterday: LocalDay
+        let ids: [UUID]
+        do {
+            let persistence = try location.open()
+            let repo = SwiftDataTaskRepository(context: persistence.container.mainContext)
+            let store = TaskStore(service: TaskService(repository: repo, now: { now }))
+            store.calendarChanged(now: now, calendar: calendar)
+            for title in ["First", "Second", "Done"] { #expect(store.create(title: title, calendar: calendar)) }
+            ids = store.dailyPlan.today.map(\.id)
+            yesterday = store.yesterday
+            #expect(store.moveInPlan(ids[1], to: yesterday))
+            #expect(store.moveInPlan(ids[0], to: yesterday, before: ids[1]))
+            #expect(store.setCompleted(id: ids[2], isCompleted: true))
+            #expect(store.moveInPlan(ids[2], to: yesterday))
+        }
+        let reopened = try location.open()
+        let repo = SwiftDataTaskRepository(context: reopened.container.mainContext)
+        let store = TaskStore(service: TaskService(repository: repo))
+        store.calendarChanged(now: now, calendar: calendar)
+        #expect(store.dailyPlan.days[yesterday]?.unfinished.map(\.id) == [ids[0], ids[1]])
+        #expect(store.dailyPlan.days[yesterday]?.completed.map(\.id) == [ids[2]])
+        #expect(store.items.allSatisfy { $0.createdAt == now })
     }
 
     @Test func stagedRestoreFailurePreservesCurrentStore() throws {

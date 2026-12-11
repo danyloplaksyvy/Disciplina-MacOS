@@ -103,7 +103,7 @@ struct RecurrenceTests {
         store.calendarChanged(now: now, calendar: calendar)
         store.undoDelete()
         #expect(repo.items.count == 2 && repo.items[0].seriesID == nil)
-        #expect(store.notice?.contains("independently") == true)
+        #expect(store.deletionFeedback?.message.contains("independently") == true)
         let current = repo.items[1].id
         #expect(store.delete(id: current, disposition: .skip))
         #expect(store.restore(current))

@@ -67,6 +67,11 @@ struct ActivitySummary {
         let legacy: Bool
     }
     private(set) var days: [LocalDay: [Entry]] = [:]
+
+    static func byTaskType(_ entries: [Entry], types: [UUID: TaskType]) -> [TaskType?: [Entry]] {
+        Dictionary(grouping: entries) { types[$0.taskID] }
+    }
+
     init(sessions: [WorkSession] = [], legacyCalendar: Calendar = LocalDay.calendar()) {
         for session in sessions {
             if let allocations = session.allocations {

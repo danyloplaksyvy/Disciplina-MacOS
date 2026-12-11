@@ -4,6 +4,12 @@ enum TaskStatus: String, Codable, Sendable, CaseIterable {
     case todo, inProgress, completed
 }
 
+enum TaskType: String, Codable, Sendable, CaseIterable {
+    case work, leisure
+
+    var title: String { self == .work ? "Work" : "Leisure" }
+}
+
 struct TodoItem: Identifiable, Equatable, Codable, Sendable {
     let id: UUID
     var title: String
@@ -18,16 +24,21 @@ struct TodoItem: Identifiable, Equatable, Codable, Sendable {
     var appearance: TaskAppearance?
     var plannedDay: LocalDay?
     var planOrder: Int64?
+    var taskType: TaskType?
+    /// Manual position shared by every list. Nil places the task by recency ahead of ordered tasks.
+    var listOrder: Int64?
     var isCompleted: Bool { status == .completed }
 
     init(id: UUID, title: String, createdAt: Date, updatedAt: Date, completedAt: Date?,
-         status: TaskStatus? = nil, deletedAt: Date? = nil, seriesID: UUID? = nil, scheduledDay: LocalDay? = nil, goalID: UUID? = nil, appearance: TaskAppearance? = nil, plannedDay: LocalDay? = nil, planOrder: Int64? = nil) {
+         status: TaskStatus? = nil, deletedAt: Date? = nil, seriesID: UUID? = nil, scheduledDay: LocalDay? = nil, goalID: UUID? = nil, appearance: TaskAppearance? = nil, plannedDay: LocalDay? = nil, planOrder: Int64? = nil, taskType: TaskType? = nil, listOrder: Int64? = nil) {
         self.id = id; self.title = title; self.createdAt = createdAt; self.updatedAt = updatedAt
         self.completedAt = completedAt
         self.status = status ?? (completedAt == nil ? .todo : .completed)
         self.deletedAt = deletedAt
         self.seriesID = seriesID; self.scheduledDay = scheduledDay; self.goalID = goalID; self.appearance = appearance
         self.plannedDay = plannedDay; self.planOrder = planOrder
+        self.taskType = taskType
+        self.listOrder = listOrder
     }
 }
 

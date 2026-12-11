@@ -23,20 +23,34 @@ final class TaskService {
 
     func fetchAll() throws -> [TodoItem] { try repository.fetchAll() }
 
-    func create(title: String, goalID: UUID? = nil, plannedDay: LocalDay? = nil) throws {
+    @discardableResult func create(title: String, goalID: UUID? = nil, calendar: Calendar = LocalDay.calendar()) throws -> Date {
         let title = try Self.validatedTitle(title)
         let date = now()
         var state = try repository.snapshot()
         let item = TodoItem(id: makeID(), title: title, createdAt: date, updatedAt: date, completedAt: nil, goalID: goalID)
         state.tasks.append(item)
-        if let plannedDay { state.appendToPlan(id: item.id, day: plannedDay) }
+        state.appendToPlan(id: item.id, day: LocalDay(date, calendar: calendar))
+        try repository.commit(state)
+        return date
+    }
+
+    func setType(taskID: UUID, type: TaskType?) throws {
+        var state = try repository.snapshot()
+        guard let index = state.tasks.firstIndex(where: { $0.id == taskID && $0.deletedAt == nil }) else { throw TaskError.notFound }
+        guard state.tasks[index].taskType != type else { return }
+        state.tasks[index].taskType = type
+        state.tasks[index].updatedAt = now()
+        if let series = state.series.firstIndex(where: { $0.enabled && $0.currentTaskID == taskID }) {
+            state.series[series].futureTaskType = type
+            state.series[series].revision = makeID()
+        }
         try repository.commit(state)
     }
 
     func rename(id: UUID, title: String) throws {
         let title = try Self.validatedTitle(title)
         var state = try repository.snapshot()
-        guard let index = state.tasks.firstIndex(where: { $0.id == id }) else { throw TaskError.notFound }
+        guard let index = state.tasks.firstIndex(where: { $0.id == id && $0.deletedAt == nil }) else { throw TaskError.notFound }
         guard state.tasks[index].title != title else { return }
         state.tasks[index].title = title; state.tasks[index].updatedAt = now()
         if let seriesID = state.tasks[index].seriesID, let s = state.series.firstIndex(where: { $0.id == seriesID }) {
@@ -50,6 +64,7 @@ final class TaskService {
         guard item.isCompleted != isCompleted else { return }
         let date = now()
         item.status = isCompleted ? .completed : .todo
+        item.listOrder = nil
         item.completedAt = isCompleted ? date : nil
         item.updatedAt = date
         try repository.update(item)

@@ -79,4 +79,26 @@ struct MenuBarStatusTests {
         store.reload()
         #expect(store.menuBarStatus.text == "1 left")
     }
+
+    @Test func currentSessionMetricRequiresSeparateSavedWorkForTheRunningTask() throws {
+        let repo = MemoryRepository()
+        let store = TaskStore(service: TaskService(repository: repo))
+        #expect(store.create(title: "First"))
+        #expect(store.create(title: "Second"))
+        let first = try #require(store.items.first { $0.title == "First" }?.id)
+        let second = try #require(store.items.first { $0.title == "Second" }?.id)
+        #expect(store.start(first))
+        #expect(!store.showsCurrentSession(for: first))
+        #expect(store.pause())
+        #expect(!store.showsCurrentSession(for: first))
+        #expect(store.start(first))
+        #expect(store.showsCurrentSession(for: first))
+        #expect(store.start(second))
+        #expect(!store.showsCurrentSession(for: first) && !store.showsCurrentSession(for: second))
+        #expect(store.addSession(taskID: second, date: Date(), milliseconds: 1_000))
+        #expect(store.showsCurrentSession(for: second))
+        let manual = try #require(store.sessions.first { $0.taskID == second && $0.origin == .manual })
+        #expect(store.deleteSession(taskID: second, sessionID: manual.id))
+        #expect(!store.showsCurrentSession(for: second))
+    }
 }

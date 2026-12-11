@@ -6,6 +6,7 @@ import Observation
 final class PopoverMetrics {
     var maximumHeight: CGFloat = 600
     var focusToken = 0
+    var editingTaskID: UUID?
 }
 
 @MainActor
@@ -20,6 +21,7 @@ final class MenuBarCoordinator: NSObject, NSWindowDelegate {
     private let metrics = PopoverMetrics()
     private var store: TaskStore?
     private var appearanceObserver: NSKeyValueObservation?
+    private var isDark: Bool?
     init(dependencies: AppDependencies, openMain: @escaping () -> Void, openSettings: @escaping () -> Void) {
         self.store = dependencies.store
         super.init()
@@ -29,8 +31,10 @@ final class MenuBarCoordinator: NSObject, NSWindowDelegate {
         item.button?.target = self; item.button?.action = #selector(toggle)
         item.button?.image = NSImage(systemSymbolName: "checkmark.circle", accessibilityDescription: nil)
         item.button?.imagePosition = .imageRight
+        // Setting the title re-announces the appearance even when it is unchanged; react to real
+        // light/dark switches only, or each update would schedule another forever.
         appearanceObserver = item.button?.observe(\.effectiveAppearance, options: [.new]) { [weak self] _, _ in
-            Task { @MainActor in self?.update() }
+            Task { @MainActor in self?.appearanceChanged() }
         }
     }
     func setContent(dependencies: AppDependencies, openMain: @escaping () -> Void, openSettings: @escaping () -> Void) {
@@ -52,6 +56,13 @@ final class MenuBarCoordinator: NSObject, NSWindowDelegate {
             Task { @MainActor in self?.observe() }
         }
     }
+    private func appearanceChanged() {
+        guard let button = item.button else { return }
+        let dark = button.effectiveAppearance.bestMatch(from: [.darkAqua, .aqua]) == .darkAqua
+        guard isDark != dark else { return }
+        isDark = dark
+        update()
+    }
     private func update() {
         guard let button = item.button else { return }
         guard let store else {
@@ -71,11 +82,12 @@ final class MenuBarCoordinator: NSObject, NSWindowDelegate {
             value.addAttribute(.foregroundColor, value: dark ? NSColor(srgbRed: 231/255, green: 169/255, blue: 190/255, alpha: 1) : Theme.primary,
                                range: NSRange(location: 0, length: 1))
         }
-        button.attributedTitle = value
+        if !button.attributedTitle.isEqual(to: value) { button.attributedTitle = value }
         let name = running.flatMap { session in store.items.first { $0.id == session.taskID }?.title }
         let label = name.map { "Disciplina: Timing \($0)" } ?? store.menuBarStatus.accessibilityLabel
-        button.setAccessibilityLabel(label)
-        button.toolTip = name.map { "Timing \($0): \(title)" } ?? label
+        if button.accessibilityLabel() != label { button.setAccessibilityLabel(label) }
+        let toolTip = name.map { "Timing \($0): \(title)" } ?? label
+        if button.toolTip != toolTip { button.toolTip = toolTip }
     }
     private func host<Content: View>(_ content: Content) {
         makeContent = { [weak self] in
@@ -102,7 +114,11 @@ final class MenuBarCoordinator: NSObject, NSWindowDelegate {
         panel.backgroundColor = .clear
         panel.delegate = self
         panel.contentView = nil
-        panel.dismiss = { [weak self] in self?.close() }
+        panel.dismiss = { [weak self] in
+            guard let self else { return }
+            if metrics.editingTaskID != nil { metrics.editingTaskID = nil }
+            else { close() }
+        }
         self.panel = panel
         return panel
     }
@@ -120,7 +136,8 @@ final class MenuBarCoordinator: NSObject, NSWindowDelegate {
         if panel.contentView == nil { panel.contentView = makeContent?() }
         display = screen
         anchor = rect
-        metrics.maximumHeight = min(600, screen.visibleFrame.height - 32)
+        let available = screen.visibleFrame
+        metrics.maximumHeight = min(600, max(32, min(rect.minY - 2, available.maxY) - available.minY))
         positionPanel()
         panel.makeKeyAndOrderFront(nil)
         item.button?.highlight(true)
@@ -155,6 +172,7 @@ final class MenuBarCoordinator: NSObject, NSWindowDelegate {
 
     @objc private func spaceChanged() { close() }
     func close() {
+        metrics.editingTaskID = nil
         if let localMouse { NSEvent.removeMonitor(localMouse) }
         if let outsideMouse { NSEvent.removeMonitor(outsideMouse) }
         localMouse = nil

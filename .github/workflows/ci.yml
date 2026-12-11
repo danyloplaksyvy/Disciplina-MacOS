@@ -56,13 +56,31 @@ jobs:
             *.log
             *.xcresult
           retention-days: 14
+  benchmarks:
+    # Scrolling and search speed with 10,000 tasks, measured inside the app (no UI automation).
+    runs-on: macos-26
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+      - name: Scroll and search benchmarks
+        # Task list scrolling depends on the runner's GPU; see the script.
+        run: BENCHMARK_SAMPLE=1 TASK_SCROLL_REPORT_ONLY=1 scripts/run-benchmarks.sh
+      - if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: benchmark-evidence
+          path: |
+            build/benchmarks/*.log
+            build/benchmarks/*.sample.txt
+          retention-days: 14
   ui-tests:
     strategy:
       fail-fast: false
       matrix:
         appearance: [light, dark]
     runs-on: macos-26
-    timeout-minutes: 30
+    # About 55 UI tests take 35-40 minutes on a hosted runner.
+    timeout-minutes: 60
     steps:
       - uses: actions/checkout@v4
       - name: Set native system appearance

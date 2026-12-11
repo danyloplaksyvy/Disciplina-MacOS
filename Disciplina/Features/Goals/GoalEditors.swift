@@ -100,7 +100,6 @@ struct TaskGoalEditorView: View {
     let taskID: UUID
     @Environment(\.dismiss) private var dismiss
     @State private var selection: UUID?
-    @State private var confirmPause = false
     init(store: TaskStore, task: TodoItem) {
         self.store = store; taskID = task.id; _selection = State(initialValue: task.goalID)
     }
@@ -108,26 +107,16 @@ struct TaskGoalEditorView: View {
         VStack(alignment: .leading, spacing: 16) {
             Text("Task Goal").font(.title2)
             GoalPicker(goals: store.goals, selection: $selection)
-            Text("Recorded time keeps its original goal. New sessions use this assignment.").font(.callout).foregroundStyle(.secondary)
+            Text("Recorded time keeps its original goal. Time tracked after saving uses this assignment.").font(.callout).foregroundStyle(.secondary)
             if let item = store.items.first(where: { $0.id == taskID }), store.currentSeries(for: item) != nil {
                 Text("This also sets the goal for future recurring occurrences.").font(.callout)
             }
             StoreErrorView(store: store)
             HStack {
                 Spacer(); Button("Cancel") { dismiss() }.keyboardShortcut(.cancelAction)
-                Button("Save") {
-                    if store.items.first(where: { $0.id == taskID })?.goalID == selection { dismiss() }
-                    else if store.timer.running?.taskID == taskID { confirmPause = true }
-                    else { save() }
-                }.keyboardShortcut(.defaultAction).disabled(store.unavailable)
+                Button("Save", action: save).keyboardShortcut(.defaultAction).disabled(store.unavailable)
             }
         }.padding(24).frame(width: 420)
-            .alert("Pause before changing goal?", isPresented: $confirmPause) {
-                Button("Cancel", role: .cancel) {}
-                Button("Pause and Continue") {
-                    if store.prepareGoalAssignment(taskID: taskID) { save() }
-                }
-            } message: { Text("The current session will keep its original goal. Timing stays paused until you resume it.") }
     }
     private func save() { if store.assignGoal(taskID: taskID, goalID: selection) { dismiss() } }
 }
@@ -137,7 +126,6 @@ struct LinkTaskView: View {
     let goalID: UUID
     @Environment(\.dismiss) private var dismiss
     @State private var query = ""
-    @State private var pendingTask: UUID?
     var body: some View {
         VStack(alignment: .leading, spacing: 12) {
             Text("Link Existing Task").font(.title2)
@@ -151,23 +139,13 @@ struct LinkTaskView: View {
                             Text(task.status.title + " · " + (store.goals.first { $0.id == task.goalID }?.title ?? "Unassigned")).font(.caption).foregroundStyle(.secondary)
                         }
                         Spacer()
-                        Button("Link") {
-                            if store.timer.running?.taskID == task.id { pendingTask = task.id }
-                            else { link(task.id) }
-                        }.accessibilityLabel("Link \(task.title)")
+                        Button("Link") { store.assignGoal(taskID: task.id, goalID: goalID) }
+                            .accessibilityLabel("Link \(task.title)").disabled(store.unavailable)
                     }
                 }
             }.frame(height: 260)
             StoreErrorView(store: store)
             HStack { Spacer(); Button("Done") { dismiss() }.keyboardShortcut(.cancelAction) }
         }.padding(24).frame(width: 480)
-            .alert("Pause before changing goal?", isPresented: Binding(get: { pendingTask != nil }, set: { if !$0 { pendingTask = nil } })) {
-                Button("Cancel", role: .cancel) { pendingTask = nil }
-                Button("Pause and Continue") {
-                    if let id = pendingTask, store.prepareGoalAssignment(taskID: id) { link(id) }
-                    pendingTask = nil
-                }
-            } message: { Text("Recorded time keeps its original goal. Timing stays paused until you resume it.") }
     }
-    private func link(_ id: UUID) { _ = store.assignGoal(taskID: id, goalID: goalID) }
 }

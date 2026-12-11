@@ -1,5 +1,6 @@
 import AppKit
 import SwiftUI
+import ServiceManagement
 import Observation
 
 @MainActor @Observable
@@ -8,6 +9,7 @@ final class AppDependencies {
     private(set) var startupError: String?
     var dataError: String?
     let login = LoginItemService()
+    let menuHelper = MenuBarHelperService()
     private var testingMode = false
     private var simulatedFailureConsumed = false
     private var persistence: PersistenceController?
@@ -23,8 +25,19 @@ final class AppDependencies {
     private var openMain: (() -> Void)?
     private var openSettings: (() -> Void)?
     private var lastAnnouncement: String?
+    private var lastDeletionAnnouncementID: UUID?
     var pendingRestore: BackupDocument?
     var shortcutUnavailable: Bool { !KeyboardShortcuts.isEnabled(for: .quickCapture) || KeyboardShortcuts.getShortcut(for: .quickCapture) == nil }
+
+    /// UI tests pass `--ui-testing`. Xcode-hosted unit tests launch this app with no
+    /// arguments (the scheme's TestAction reuses the launch environment), so detect the
+    /// XCTest host directly. Either way the app must never open the user's real store.
+    static var isTestEnvironment: Bool {
+        let process = ProcessInfo.processInfo
+        return process.arguments.contains("--ui-testing")
+            || process.environment["DISCIPLINA_TESTING"] == "1"
+            || process.environment["XCTestConfigurationFilePath"] != nil
+    }
 
     init() {
         let args = ProcessInfo.processInfo.arguments
@@ -45,8 +58,15 @@ final class AppDependencies {
         AppCoordinator.startServices = { [weak self] in self?.startServices() }
     }
     func startServices() {
+        #if DEBUG
+        if ProcessInfo.processInfo.arguments.contains("--unregister-menu-helper") {
+            try? SMAppService.loginItem(identifier: MenuBarHelperService.helperIdentifier).unregister()
+            exit(EXIT_SUCCESS)
+        }
+        #endif
         load()
         ensureMenu()
+        if !testingMode { menuHelper.start() }
         if hotkeys == nil && (!testingMode || ProcessInfo.processInfo.arguments.contains("--enable-test-shortcut")) {
             hotkeys = HotkeyService { [weak self] in self?.showCapture() }
         }
@@ -56,8 +76,7 @@ final class AppDependencies {
         defer { if store == nil, menuBar != nil { updateMenuContent() } }
 
         do {
-            let testing = ProcessInfo.processInfo.arguments.contains("--ui-testing")
-                || ProcessInfo.processInfo.environment["DISCIPLINA_TESTING"] == "1"
+            let testing = Self.isTestEnvironment
             testingMode = testing
             if testing && !simulatedFailureConsumed && ProcessInfo.processInfo.arguments.contains("--simulate-storage-failure") {
                 simulatedFailureConsumed = true
@@ -76,17 +95,43 @@ final class AppDependencies {
             if testing && ProcessInfo.processInfo.arguments.contains("--seed-goals-performance") {
                 var snapshot = TaskSnapshot()
                 let date = Date(timeIntervalSince1970: 1700000000)
+                let dragFixture = ProcessInfo.processInfo.arguments.contains("--seed-drag-performance")
+                let today = LocalDay(Date())
                 for g in 0..<100 {
                     let goal = Goal(id: UUID(), title: "Performance Goal \(g)", successCriteria: "Verify responsive navigation", createdAt: date, updatedAt: date)
                     snapshot.goals.append(goal)
                     for t in 0..<100 {
-                        snapshot.tasks.append(TodoItem(id: UUID(), title: "Work \(g)-\(t)", createdAt: date, updatedAt: date, completedAt: nil, goalID: goal.id))
+                        let task = TodoItem(id: UUID(), title: "Work \(g)-\(t)", createdAt: date, updatedAt: date, completedAt: nil, goalID: goal.id)
+                        snapshot.tasks.append(task)
+                        if dragFixture && g == 42 && t < 3 { snapshot.appendToPlan(id: task.id, day: today) }
+                    }
+                }
+                try SwiftDataTaskRepository(context: persistence.container.mainContext).commit(snapshot)
+            }
+            if testing && ProcessInfo.processInfo.arguments.contains("--seed-drag-demo") {
+                // A long mixed list: planned today, several creation dates, every status. Taller than the window.
+                var snapshot = TaskSnapshot()
+                let calendar = LocalDay.calendar()
+                let now = Date()
+                for d in 0..<8 {
+                    let created = calendar.date(byAdding: .day, value: -d, to: now)!.addingTimeInterval(-60)
+                    for t in 0..<4 {
+                        let status: TaskStatus = t == 0 ? .inProgress : t < 3 ? .todo : .completed
+                        let date = created.addingTimeInterval(Double(-t))
+                        let task = TodoItem(id: UUID(), title: "Day \(d) task \(t)", createdAt: date, updatedAt: date,
+                                            completedAt: status == .completed ? date : nil, status: status)
+                        snapshot.tasks.append(task)
+                        if d == 0 && (t == 1 || t == 2) { snapshot.appendToPlan(id: task.id, day: LocalDay(now)) }
                     }
                 }
                 try SwiftDataTaskRepository(context: persistence.container.mainContext).commit(snapshot)
             }
             #endif
             install(persistence, testing: testing)
+            #if DEBUG || SEARCH_PROFILING
+            if testing && ProcessInfo.processInfo.arguments.contains("--seed-running-timer"),
+               let store, let first = store.todo.first { store.start(first.id) }
+            #endif
             startupError = nil
         } catch {
             startupError = "Disciplina could not open your task database. Your existing data has not been replaced. \(error.localizedDescription)"
@@ -113,7 +158,7 @@ final class AppDependencies {
         }
         sleepObserver = NSWorkspace.shared.notificationCenter.addObserver(forName: NSWorkspace.willSleepNotification,
             object: nil, queue: .main) { [weak store] _ in
-            MainActor.assumeIsolated { _ = store?.pause(.systemSleep) }
+            MainActor.assumeIsolated { store?.timer.timeEnvironmentChanged() }
         }
         AppCoordinator.prepareToQuit = { [weak store] in
             guard let store else { return true }
@@ -127,12 +172,16 @@ final class AppDependencies {
     }
     private func observeAnnouncements(_ store: TaskStore) {
         withObservationTracking {
-            let message = store.timer.failure ?? store.errorMessage ?? store.deletionFeedback ?? store.notice
-            if let message, message != lastAnnouncement {
+            let feedback = store.deletionFeedback
+            let error = store.timer.failure ?? store.errorMessage
+            let feedbackID = error == nil ? feedback?.id : nil
+            let message = error ?? feedback?.message
+            if let message, message != lastAnnouncement || feedbackID != lastDeletionAnnouncementID {
                 NSAccessibility.post(element: NSApp!, notification: .announcementRequested,
                                      userInfo: [.announcement: message, .priority: NSAccessibilityPriorityLevel.medium.rawValue])
             }
             lastAnnouncement = message
+            lastDeletionAnnouncementID = feedbackID
         } onChange: { [weak self, weak store] in
             Task { @MainActor in
                 guard let self, let store, self.store === store else { return }
@@ -196,7 +245,9 @@ final class AppDependencies {
         for (center, name) in events {
             let observer = center.addObserver(forName: name, object: nil, queue: .main) { [weak self] _ in
                 MainActor.assumeIsolated {
-                    if name == .NSSystemTimeZoneDidChange || name == .NSSystemClockDidChange { self?.store?.timer.timeEnvironmentChanged() }
+                    if name == .NSSystemTimeZoneDidChange || name == .NSSystemClockDidChange || name == NSWorkspace.didWakeNotification {
+                        self?.store?.timer.timeEnvironmentChanged()
+                    }
                     self?.calendarEvent()
                 }
             }

@@ -122,6 +122,15 @@ struct ActivityView: View {
             if !weekly { Text(selection.formatted).font(.title3.bold()) }
             if store.unavailable { Text("Activity totals are unavailable until recovery succeeds.") }
             else {
+                let byType = ActivitySummary.byTaskType(entries, types: store.activityTypes)
+                VStack(alignment: .leading, spacing: 6) {
+                    Text("Time by type").font(.headline)
+                    ForEach(TaskType.allCases, id: \.self) { type in
+                        typeSummaryLine(type, values: byType[type] ?? [])
+                    }
+                    if let unclassified = byType[nil] { typeSummaryLine(nil, values: unclassified) }
+                }
+                Divider()
                 summaryLine("Measured", entries.filter { !$0.legacy && $0.provenance == .measured })
                 summaryLine("Manual or corrected", entries.filter { !$0.legacy && $0.provenance != .measured })
                 if entries.contains(where: \.legacy) {
@@ -148,6 +157,13 @@ struct ActivityView: View {
     }
     private func summaryLine(_ title: String, _ values: [ActivitySummary.Entry]) -> some View {
         HStack { Text(title); Spacer(); Text(totalText(values)).monospacedDigit() }
+    }
+    private func typeSummaryLine(_ type: TaskType?, values: [ActivitySummary.Entry]) -> some View {
+        let title = type?.title ?? "Unclassified"
+        return summaryLine(title, values)
+            .accessibilityElement(children: .ignore)
+            .accessibilityLabel("\(title), \(totalText(values))")
+            .accessibilityIdentifier("activity-type-\(type?.rawValue ?? "unclassified")")
     }
     private var goalBreakdown: some View {
         VStack(alignment: .leading, spacing: 8) {

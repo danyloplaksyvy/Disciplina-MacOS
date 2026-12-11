@@ -30,10 +30,13 @@ final class TimerCoordinator {
     private var trusted: TimeSample?
     private var trustedCalendar: Calendar?
     private(set) var running: WorkSession?
+    /// Changes only when timing starts, stops or switches task, unlike `running`, which
+    /// is replaced at every checkpoint. Rows read these so a checkpoint does not redraw them.
+    private(set) var runningTaskID: UUID?
+    private(set) var runningGoalID: UUID?
     private(set) var elapsedMilliseconds: Int64 = 0
     private(set) var failure: String?
     var onCommit: (() -> Void)?
-    var watchdogSeconds: Double = 15
 
     init(repository: any TaskRepository, sample: (() -> TimeSample)? = nil,
          makeID: @escaping () -> UUID = UUID.init, calendar: @escaping () -> Calendar = { LocalDay.calendar() }) {
@@ -67,7 +70,8 @@ final class TimerCoordinator {
             state.closeInterrupted()
         }
         if state != before { try repository.commit(state) }
-        running = nil; trusted = nil; elapsedMilliseconds = 0; failure = nil
+        setRunning(nil, at: nil, calendar: nil)
+        failure = nil
         } catch { freeze(error); throw error }
     }
 
@@ -75,9 +79,9 @@ final class TimerCoordinator {
         guard let running, let trusted else { return 0 }
         let awake = now.awake - trusted.awake
         let continuous = now.continuous - trusted.continuous
-        guard awake >= 0, continuous >= 0, continuous <= watchdogSeconds,
-              continuous - awake < 1, abs(now.date.timeIntervalSince(trusted.date) - awake) <= 1 else { throw DataError.timerUnavailable }
-        let delta = awake * 1000
+        guard awake.isFinite, awake >= 0, continuous.isFinite, continuous >= 0,
+              now.date.timeIntervalSince1970.isFinite else { throw DataError.invalidSnapshot }
+        let delta = (now.awake * 1000).rounded(.down) - (trusted.awake * 1000).rounded(.down)
         guard delta.isFinite, delta < Double(Int64.max) else { throw DataError.invalidSnapshot }
         let sum = running.accumulatedMilliseconds.addingReportingOverflow(Int64(delta))
         guard !sum.overflow else { throw DataError.invalidSnapshot }
@@ -86,19 +90,20 @@ final class TimerCoordinator {
 
     /// One presentation tick. Only checkpoint boundaries write to disk.
     func tick() {
-        guard running != nil, failure == nil else { return }
+        guard let trusted, let trustedCalendar, failure == nil else { return }
         let now = sample()
+        let currentCalendar = calendar()
         do {
             elapsedMilliseconds = try duration(at: now)
-            if let trusted, now.continuous - trusted.continuous >= 5 {
-                try checkpoint(at: now)
+            let continuous = now.continuous - trusted.continuous
+            let awake = now.awake - trusted.awake
+            if awake >= 5 || continuous - awake >= 1
+                || abs(now.date.timeIntervalSince(trusted.date) - continuous) > 1
+                || currentCalendar.timeZone != trustedCalendar.timeZone {
+                try checkpoint(at: now, calendar: currentCalendar)
                 onCommit?()
             }
-        } catch {
-            if (error as? DataError) != nil {
-                do { try interrupt() } catch { freeze(error) }
-            } else { freeze(error) }
-        }
+        } catch { freeze(error) }
     }
 
     private func freeze(_ error: Error) {
@@ -106,64 +111,79 @@ final class TimerCoordinator {
         failure = "Timing stopped. \(error.localizedDescription)"
     }
 
-    private func interrupt() throws {
-        var state = try repository.snapshot()
-        state.closeInterrupted()
-        try repository.commit(state)
-        running = nil; trusted = nil; elapsedMilliseconds = 0
-        onCommit?()
+    private func setRunning(_ session: WorkSession?, at now: TimeSample?, calendar: Calendar?) {
+        running = session
+        if runningTaskID != session?.taskID { runningTaskID = session?.taskID }
+        if runningGoalID != session?.goalIDAtStart { runningGoalID = session?.goalIDAtStart }
+        trusted = now
+        trustedCalendar = calendar
+        elapsedMilliseconds = session?.accumulatedMilliseconds ?? 0
     }
 
     private func accrue(_ session: inout WorkSession, at now: TimeSample) throws {
         let total = try duration(at: now)
         guard let trusted, let trustedCalendar else { throw DataError.timerUnavailable }
-        // A changed zone without an observed boundary cannot safely assign this interval.
-        guard trustedCalendar.timeZone == calendar().timeZone else { throw DataError.timerUnavailable }
+        // Attribute measured work through this boundary using the previous anchor.
         try session.allocate(milliseconds: total - session.accumulatedMilliseconds, from: trusted.date, calendar: trustedCalendar, makeID: makeID)
         session.accumulatedMilliseconds = total
     }
     func timeEnvironmentChanged() {
-        guard running != nil else { return }
-        do { try interrupt() } catch { freeze(error) }
+        guard running != nil, failure == nil else { return }
+        do {
+            try checkpoint(at: sample(), calendar: calendar())
+            onCommit?()
+        } catch { freeze(error) }
     }
 
-    private func checkpoint(at now: TimeSample) throws {
+    private func checkpoint(at now: TimeSample, calendar: Calendar) throws {
         guard let running else { return }
-        var state = try repository.snapshot()
-        guard let index = state.sessions.firstIndex(where: { $0.id == running.id }) else { throw DataError.invalidSnapshot }
-        try accrue(&state.sessions[index], at: now)
-        state.sessions[index].lastCheckpointAt = now.date
-        try repository.commit(state)
-        self.running = state.sessions[index]; trusted = now; trustedCalendar = calendar()
+        let stored = try repository.openSession(id: running.id)
+        var session = stored
+        try accrue(&session, at: now)
+        session.lastCheckpointAt = now.date
+        if session != stored { try repository.commitCheckpoint(session) }
+        setRunning(session, at: now, calendar: calendar)
     }
 
     /// Includes closure of the current interval in the same transaction as the command.
     private func transition(reason: SessionEndReason, change: (inout TaskSnapshot, TimeSample) throws -> UUID?) throws {
         guard failure == nil else { throw DataError.timerUnavailable }
-        let now = sample()
         var state = try repository.snapshot()
-        if let running, let index = state.sessions.firstIndex(where: { $0.id == running.id }) {
+        try transition(&state, reason: reason, change: change)
+    }
+
+    private func transition(_ state: inout TaskSnapshot, reason: SessionEndReason,
+                            change: (inout TaskSnapshot, TimeSample) throws -> UUID?) throws {
+        let now = sample()
+        if let running {
+            guard let index = state.sessions.firstIndex(where: { $0.id == running.id }) else { throw DataError.invalidSnapshot }
             do {
                 try accrue(&state.sessions[index], at: now)
                 state.sessions[index].lastCheckpointAt = now.date
                 state.sessions[index].endedAt = now.date
                 state.sessions[index].endReason = reason
             } catch {
+                if reason == .goalChanged { throw error }
                 // An untrusted gap contributes no additional duration.
+                state.sessions[index] = running
                 state.sessions[index].endedAt = state.sessions[index].lastCheckpointAt ?? running.startedAt
                 state.sessions[index].endReason = .interrupted
             }
-        }
-        if let taskID = running?.taskID, let index = state.tasks.firstIndex(where: { $0.id == taskID }) {
-            state.tasks[index].updatedAt = now.date
+            if let taskIndex = state.tasks.firstIndex(where: { $0.id == running.taskID }) {
+                state.tasks[taskIndex].updatedAt = now.date
+            }
         }
         let nextID = try change(&state, now)
         try state.validate()
         try repository.commit(state)
-        running = nextID.flatMap { id in state.sessions.first { $0.id == id } }
-        trusted = running == nil ? nil : now
-        trustedCalendar = running == nil ? nil : calendar()
-        elapsedMilliseconds = running?.accumulatedMilliseconds ?? 0
+        if let nextID, let next = state.sessions.first(where: { $0.id == nextID }) {
+            setRunning(next, at: now, calendar: calendar())
+        } else { setRunning(nil, at: nil, calendar: nil) }
+    }
+
+    private func newSession(for task: TodoItem, at date: Date) -> WorkSession {
+        WorkSession(id: makeID(), taskID: task.id, startedAt: date, lastCheckpointAt: date,
+                    goalIDAtStart: task.goalID, allocations: [])
     }
 
     func start(taskID: UUID) throws {
@@ -171,11 +191,12 @@ final class TimerCoordinator {
         try transition(reason: .switchedTask) { state, now in
             guard let index = state.tasks.firstIndex(where: { $0.id == taskID && $0.deletedAt == nil }),
                   state.tasks[index].status != .completed else { throw TaskError.notFound }
+            if state.tasks[index].status != .inProgress { state.tasks[index].listOrder = nil }
             state.tasks[index].status = .inProgress
             state.tasks[index].updatedAt = now.date
-            let id = makeID()
-            state.sessions.append(WorkSession(id: id, taskID: taskID, startedAt: now.date, lastCheckpointAt: now.date, goalIDAtStart: state.tasks[index].goalID, allocations: []))
-            return id
+            let session = newSession(for: state.tasks[index], at: now.date)
+            state.sessions.append(session)
+            return session.id
         }
     }
 
@@ -196,14 +217,46 @@ final class TimerCoordinator {
         let change: (inout TaskSnapshot, TimeSample) throws -> UUID? = { state, now in
             try state.recurrenceStatusChanged(taskIndex: index, status: status, now: now.date, calendar: self.calendar(), makeID: self.makeID)
             state.tasks[index].status = status
+            // A status change from a button lands at the top of its new group, as before manual order.
+            state.tasks[index].listOrder = nil
             state.tasks[index].completedAt = status == .completed ? now.date : nil
             state.tasks[index].updatedAt = now.date
             return nil
         }
         if running?.taskID == id {
-            try transition(reason: status == .completed ? .completed : .movedToTodo, change: change)
+            try transition(&state, reason: status == .completed ? .completed : .movedToTodo, change: change)
         } else {
             _ = try change(&state, sample()); try repository.commit(state)
+        }
+    }
+
+    /// Commits a drag-and-drop move: status, plan and list position together.
+    /// Dropping into In Progress never starts the timer; leaving it ends a running session.
+    func applyDrop(_ action: TaskDropAction) throws {
+        guard failure == nil else { throw DataError.timerUnavailable }
+        var state = try repository.snapshot()
+        guard let index = state.tasks.firstIndex(where: { $0.id == action.id && $0.deletedAt == nil }) else { throw TaskError.notFound }
+        if case .day(let day, _) = action.plan { _ = try day.date() }
+        let newStatus = action.status.flatMap { $0 == state.tasks[index].status ? nil : $0 }
+        let change: (inout TaskSnapshot, TimeSample) throws -> UUID? = { state, now in
+            if let status = newStatus {
+                try state.recurrenceStatusChanged(taskIndex: index, status: status, now: now.date, calendar: self.calendar(), makeID: self.makeID)
+                state.tasks[index].status = status
+                state.tasks[index].listOrder = nil
+                state.tasks[index].completedAt = status == .completed ? now.date : nil
+                state.tasks[index].updatedAt = now.date
+            }
+            state.applyPlacement(action)
+            return nil
+        }
+        if let newStatus, newStatus != .inProgress, running?.taskID == action.id {
+            try transition(&state, reason: newStatus == .completed ? .completed : .movedToTodo, change: change)
+        } else {
+            let before = state
+            _ = try change(&state, sample())
+            guard state != before else { return }
+            try state.validate()
+            try repository.commit(state)
         }
     }
 
@@ -227,24 +280,34 @@ final class TimerCoordinator {
             }
             return nil
         }
-        if running?.taskID == id { try transition(reason: .deleted, change: change) }
+        if running?.taskID == id { try transition(&state, reason: .deleted, change: change) }
         else { _ = try change(&state, sample()); try repository.commit(state) }
         return receipt
     }
 
     func assignGoal(taskID: UUID, goalID: UUID?) throws {
         guard failure == nil else { throw DataError.timerUnavailable }
-        guard running?.taskID != taskID else { throw GoalError.running }
         var state = try repository.snapshot()
         guard let index = state.tasks.firstIndex(where: { $0.id == taskID && $0.deletedAt == nil }) else { throw TaskError.notFound }
         guard goalID == nil || state.goals.contains(where: { $0.id == goalID }) else { throw GoalError.missing }
         guard state.tasks[index].goalID != goalID else { return }
-        state.tasks[index].goalID = goalID; state.tasks[index].updatedAt = sample().date
-        if let seriesID = state.tasks[index].seriesID,
-           let s = state.series.firstIndex(where: { $0.id == seriesID && $0.enabled && $0.currentTaskID == taskID }) {
-            state.series[s].futureGoalID = goalID; state.series[s].revision = makeID()
+        let change: (inout TaskSnapshot, TimeSample) throws -> UUID? = { state, now in
+            state.tasks[index].goalID = goalID; state.tasks[index].updatedAt = now.date
+            if let seriesID = state.tasks[index].seriesID,
+               let s = state.series.firstIndex(where: { $0.id == seriesID && $0.enabled && $0.currentTaskID == taskID }) {
+                state.series[s].futureGoalID = goalID; state.series[s].revision = self.makeID()
+            }
+            guard self.running?.taskID == taskID else { return nil }
+            let session = self.newSession(for: state.tasks[index], at: now.date)
+            state.sessions.append(session)
+            return session.id
         }
-        try repository.commit(state)
+        if running?.taskID == taskID {
+            try transition(&state, reason: .goalChanged, change: change)
+        } else {
+            _ = try change(&state, sample())
+            try repository.commit(state)
+        }
     }
 
     func setRepeat(taskID: UUID, weekdays: [Int]) throws {
@@ -259,7 +322,7 @@ final class TimerCoordinator {
             state.detachTask(at: t)
             let id = makeID()
             state.tasks[t].seriesID = id
-            state.series.append(RecurrenceSeries(id: id, title: state.tasks[t].title, weekdays: weekdays.sorted(), currentTaskID: taskID, revision: makeID(), futureGoalID: state.tasks[t].goalID, futureAppearance: state.tasks[t].appearance))
+            state.series.append(RecurrenceSeries(id: id, title: state.tasks[t].title, weekdays: weekdays.sorted(), currentTaskID: taskID, revision: makeID(), futureGoalID: state.tasks[t].goalID, futureAppearance: state.tasks[t].appearance, futureTaskType: state.tasks[t].taskType))
         }
         state.tasks[t].updatedAt = sample().date
         try state.validate(); try repository.commit(state)
@@ -289,7 +352,6 @@ final class TimerCoordinator {
 
     private func changeSessions(taskID: UUID, change: (inout TaskSnapshot, Date) throws -> Void) throws {
         guard failure == nil else { throw DataError.timerUnavailable }
-        guard running?.taskID != taskID else { throw SessionEditError.running }
         var state = try repository.snapshot()
         guard let task = state.tasks.firstIndex(where: { $0.id == taskID && $0.deletedAt == nil }) else { throw SessionEditError.missing }
         let date = sample().date
@@ -308,43 +370,111 @@ final class TimerCoordinator {
                 accumulatedMilliseconds: milliseconds, lastCheckpointAt: date, endReason: .manuallyAdded, origin: .manual, goalIDAtStart: state.tasks.first { $0.id == taskID }?.goalID, allocations: [allocation]))
         }
     }
-    func editSession(taskID: UUID, sessionID: UUID, milliseconds: Int64) throws {
-        guard milliseconds >= 0 else { throw SessionEditError.invalidDuration }
-        let existing = try repository.snapshot().sessions.first { $0.id == sessionID && $0.taskID == taskID }
-        guard let existing, existing.endedAt != nil else { throw SessionEditError.missing }
-        if existing.accumulatedMilliseconds == milliseconds { return }
-        try changeSessions(taskID: taskID) { state, date in
-            guard let index = state.sessions.firstIndex(where: { $0.id == sessionID && $0.taskID == taskID && $0.endedAt != nil }) else { throw SessionEditError.missing }
-            if let values = state.sessions[index].allocations {
-                guard values.count <= 1 else { throw SessionEditError.invalidDuration }
-                if values.isEmpty {
-                    let cal = self.calendar()
-                    state.sessions[index].allocations = [DailyAllocation(id: self.makeID(), sessionID: sessionID, day: LocalDay(existing.startedAt, calendar: cal), timeZoneID: cal.timeZone.identifier, milliseconds: milliseconds, provenance: .corrected)]
-                } else { state.sessions[index].allocations![0].milliseconds = milliseconds; state.sessions[index].allocations![0].provenance = .corrected }
-            }
-            state.sessions[index].accumulatedMilliseconds = milliseconds
-            state.sessions[index].durationEditedAt = date
-        }
-    }
-    func editDailySession(taskID: UUID, sessionID: UUID, amounts: [UUID: Int64]) throws {
+
+    func sessionForEditing(taskID: UUID, sessionID: UUID) throws -> SessionEditingSnapshot {
         guard failure == nil else { throw DataError.timerUnavailable }
-        guard running?.taskID != taskID else { throw SessionEditError.running }
-        let state = try repository.snapshot()
-        guard let existing = state.sessions.first(where: { $0.id == sessionID && $0.taskID == taskID && $0.endedAt != nil }),
-              let allocations = existing.allocations, Set(amounts.keys) == Set(allocations.map(\.id)) else { throw SessionEditError.missing }
-        if allocations.allSatisfy({ amounts[$0.id] == $0.milliseconds }) { return }
-        try changeSessions(taskID: taskID) { state, date in
-            guard let i = state.sessions.firstIndex(where: { $0.id == sessionID && $0.taskID == taskID && $0.endedAt != nil }),
-                  var values = state.sessions[i].allocations, Set(amounts.keys) == Set(values.map(\.id)) else { throw SessionEditError.missing }
-            var total: Int64 = 0, changed = false
-            for j in values.indices {
-                let value = amounts[values[j].id]!
-                let sum = total.addingReportingOverflow(value)
-                guard value >= 0, !sum.overflow else { throw SessionEditError.invalidDuration }; total = sum.partialValue
-                if value != values[j].milliseconds { values[j].milliseconds = value; values[j].provenance = .corrected; changed = true }
+        let currentCalendar = calendar()
+        if let running, running.id == sessionID, running.taskID == taskID {
+            let originalCalendar = trustedCalendar ?? currentCalendar
+            try checkpoint(at: sample(), calendar: currentCalendar)
+            onCommit?()
+            if let captured = self.running {
+                return SessionEditingSnapshot(session: captured, calendar: originalCalendar)
             }
-            guard changed else { return }
-            state.sessions[i].allocations = values; state.sessions[i].accumulatedMilliseconds = total; state.sessions[i].durationEditedAt = date
+        }
+        let state = try repository.snapshot()
+        guard state.tasks.contains(where: { $0.id == taskID && $0.deletedAt == nil }),
+              let session = state.sessions.first(where: { $0.id == sessionID && $0.taskID == taskID }) else {
+            throw SessionEditError.missing
+        }
+        return SessionEditingSnapshot(session: session, calendar: currentCalendar)
+    }
+
+    func editSession(taskID: UUID, sessionID: UUID, milliseconds: Int64) throws {
+        try correctSession(taskID: taskID, sessionID: sessionID, correction: .total(milliseconds))
+    }
+
+    func editDailySession(taskID: UUID, sessionID: UUID, amounts: [UUID: Int64]) throws {
+        try correctSession(taskID: taskID, sessionID: sessionID, correction: .daily(amounts))
+    }
+
+    func correctSession(taskID: UUID, sessionID: UUID, correction: SessionCorrection,
+                        baseline: SessionEditingSnapshot? = nil) throws {
+        guard failure == nil else { throw DataError.timerUnavailable }
+        var state = try repository.snapshot()
+        guard let task = state.tasks.firstIndex(where: { $0.id == taskID && $0.deletedAt == nil }),
+              let index = state.sessions.firstIndex(where: { $0.id == sessionID && $0.taskID == taskID }) else {
+            throw SessionEditError.missing
+        }
+        let now = sample()
+        let currentCalendar = calendar()
+        let isRunning = running?.id == sessionID
+        var session = state.sessions[index]
+        if isRunning {
+            try accrue(&session, at: now)
+            session.lastCheckpointAt = now.date
+        }
+        let original = baseline?.session ?? session
+        guard original.id == sessionID, original.durationEditedAt == session.durationEditedAt else { throw SessionEditError.changed }
+
+        let amounts: [UUID: Int64]
+        switch correction {
+        case .total(let value):
+            guard value >= 0, (original.allocations?.count ?? 0) <= 1 else { throw SessionEditError.invalidDuration }
+            guard value != original.accumulatedMilliseconds else { return }
+            if let allocation = original.allocations?.first {
+                amounts = [allocation.id: value]
+            } else {
+                try correctUnallocated(&session, original: original, to: value, calendar: baseline?.calendar ?? currentCalendar)
+                amounts = [:]
+            }
+        case .daily(let values):
+            guard let allocations = original.allocations, Set(values.keys) == Set(allocations.map(\.id)) else { throw SessionEditError.missing }
+            guard values.values.allSatisfy({ $0 >= 0 }) else { throw SessionEditError.invalidDuration }
+            guard allocations.contains(where: { values[$0.id] != $0.milliseconds }) else { return }
+            amounts = values
+        }
+        for allocation in original.allocations ?? [] {
+            guard let corrected = amounts[allocation.id], corrected != allocation.milliseconds else { continue }
+            guard let position = session.allocations?.firstIndex(where: { $0.id == allocation.id }) else { throw SessionEditError.changed }
+            let measured = session.allocations![position].milliseconds
+            session.allocations![position].milliseconds = try correctedDuration(measured, replacing: allocation.milliseconds, with: corrected)
+            session.allocations![position].provenance = .corrected
+        }
+        if let allocations = session.allocations {
+            session.accumulatedMilliseconds = try allocations.reduce(0) { total, allocation in
+                try correctedDuration(total, replacing: 0, with: allocation.milliseconds)
+            }
+        }
+        session.durationEditedAt = now.date
+        state.sessions[index] = session
+        state.tasks[task].updatedAt = now.date
+        try state.validate()
+        try repository.commit(state)
+        if isRunning { setRunning(session, at: now, calendar: currentCalendar) }
+    }
+
+    private func correctedDuration(_ current: Int64, replacing original: Int64, with corrected: Int64) throws -> Int64 {
+        guard current >= original else { throw SessionEditError.changed }
+        let sum = (current - original).addingReportingOverflow(corrected)
+        guard !sum.overflow else { throw SessionEditError.invalidDuration }
+        return sum.partialValue
+    }
+
+    private func correctUnallocated(_ session: inout WorkSession, original: WorkSession, to value: Int64, calendar: Calendar) throws {
+        guard session.allocations != nil else {
+            session.accumulatedMilliseconds = try correctedDuration(session.accumulatedMilliseconds, replacing: original.accumulatedMilliseconds, with: value)
+            return
+        }
+        let day = LocalDay(original.startedAt, calendar: calendar)
+        let zone = calendar.timeZone.identifier
+        if let position = session.allocations!.firstIndex(where: { $0.day == day && $0.timeZoneID == zone }) {
+            let measured = session.allocations![position].milliseconds
+            session.allocations![position].milliseconds = try correctedDuration(measured, replacing: 0, with: value)
+            session.allocations![position].provenance = .corrected
+        } else {
+            session.allocations!.append(DailyAllocation(id: makeID(), sessionID: session.id, day: day,
+                                                        timeZoneID: zone, milliseconds: value, provenance: .corrected))
         }
     }
     func setAppearance(taskID: UUID, appearance: TaskAppearance?) throws {
@@ -361,6 +491,16 @@ final class TimerCoordinator {
     }
 
     func deleteSession(taskID: UUID, sessionID: UUID) throws {
+        if let running, running.id == sessionID, running.taskID == taskID {
+            try transition(reason: .deleted) { state, now in
+                guard let task = state.tasks.first(where: { $0.id == taskID && $0.deletedAt == nil }) else { throw SessionEditError.missing }
+                let replacement = newSession(for: task, at: now.date)
+                state.sessions.removeAll { $0.id == sessionID }
+                state.sessions.append(replacement)
+                return replacement.id
+            }
+            return
+        }
         try changeSessions(taskID: taskID) { state, _ in
             guard state.sessions.contains(where: { $0.id == sessionID && $0.taskID == taskID && $0.endedAt != nil }) else { throw SessionEditError.missing }
             state.sessions.removeAll { $0.id == sessionID }

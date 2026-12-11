@@ -6,6 +6,7 @@ struct CaptureTextField: NSViewRepresentable {
     @Binding var text: String
     var placeholder = "Add a task…"
     var identifier = "new-task"
+    var accessibilityLabel: String? = nil
     var focusToken: Int
     var submit: () -> Void
     var cancel: () -> Void = {}
@@ -17,7 +18,7 @@ struct CaptureTextField: NSViewRepresentable {
         field.isBordered = true; field.isBezeled = true; field.bezelStyle = .roundedBezel
         field.font = .systemFont(ofSize: 14)
         field.delegate = context.coordinator
-        field.setAccessibilityLabel(identifier == "capture-task" ? "Capture task" : "New task")
+        field.setAccessibilityLabel(accessibilityLabel ?? (identifier == "capture-task" ? "Capture task" : "New task"))
         field.identifier = NSUserInterfaceItemIdentifier(identifier)
         field.setAccessibilityIdentifier(identifier)
         return field
@@ -25,6 +26,7 @@ struct CaptureTextField: NSViewRepresentable {
     func updateNSView(_ field: Field, context: Context) {
         context.coordinator.parent = self
         field.placeholderString = placeholder
+        field.isEnabled = context.environment.isEnabled
         if field.stringValue != text { field.stringValue = text }
         if field.focusToken != focusToken { field.focusToken = focusToken; field.requestFocus() }
     }
