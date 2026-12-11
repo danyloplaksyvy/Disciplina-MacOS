@@ -527,6 +527,49 @@ final class DisciplinaUITests: XCTestCase {
         XCTAssertEqual(app.statusItems.count, 1)
     }
 
+    /// The task title nearest the middle of a list and its vertical position, once two reads agree.
+    /// Reading every row makes SwiftUI build and measure them, and rows briefly report estimated
+    /// positions while it does, so a single read can be off by several rows.
+    private func visibleRow(in list: XCUIElement, prefix: String) -> (label: String, y: CGFloat)? {
+        var previous = readVisibleRow(in: list, prefix: prefix)
+        for _ in 0..<10 {
+            Thread.sleep(forTimeInterval: 0.5)
+            let current = readVisibleRow(in: list, prefix: prefix)
+            if let current, let last = previous, current.label == last.label, abs(current.y - last.y) < 1 { return current }
+            previous = current
+        }
+        return previous
+    }
+
+    /// One snapshot instead of one query per row.
+    private func readVisibleRow(in list: XCUIElement, prefix: String) -> (label: String, y: CGFloat)? {
+        guard let snapshot = try? list.snapshot() else { return nil }
+        let middle = list.frame.midY
+        var best: (label: String, y: CGFloat)?
+        func visit(_ node: XCUIElementSnapshot) {
+            if node.elementType == .staticText, let title = node.value as? String, title.hasPrefix(prefix),
+               best.map({ abs(node.frame.midY - middle) < abs($0.y - middle) }) ?? true {
+                best = (title, node.frame.midY)
+            }
+            node.children.forEach(visit)
+        }
+        visit(snapshot)
+        return best
+    }
+
+    private func assertRow(_ anchor: (label: String, y: CGFloat)?, staysIn list: XCUIElement, prefix: String,
+                           file: StaticString = #filePath, line: UInt = #line) {
+        guard let anchor else { return XCTFail("No visible row to compare", file: file, line: line) }
+        let row = list.staticTexts[anchor.label].firstMatch
+        // Within half a row, once positions settle (see visibleRow).
+        let settled = XCTNSPredicateExpectation(predicate: NSPredicate { _, _ in
+            row.exists && abs(row.frame.midY - anchor.y) < 25
+        }, object: nil)
+        if XCTWaiter.wait(for: [settled], timeout: 5) != .completed {
+            XCTFail("\(anchor.label) moved from y \(anchor.y) to \(row.exists ? "\(row.frame.midY)" : "out of view")", file: file, line: line)
+        }
+    }
+
     func testHundredGoalsWithHundredTasksRemainNavigable() {
         app.terminate()
         app.launchArguments = ["--ui-testing", "--seed-goals-performance"]
@@ -556,17 +599,16 @@ final class DisciplinaUITests: XCTestCase {
         XCTAssertTrue(app.staticTexts["100 of 10000 tasks · Local storage"].waitForExistence(timeout: 5))
         XCTAssertTrue(app.outlines["main-task-list"].staticTexts["Work 42-0"].exists)
         let list = app.outlines["main-task-list"]
-        // Scroll position is exposed by the native scroll bar; no off-screen row lookup.
-        let scrollView = app.scrollViews.containing(.outline, identifier: "main-task-list").firstMatch
         list.scroll(byDeltaX: 0, deltaY: -500)
-        let scrollBar = scrollView.scrollBars.firstMatch
-        XCTAssertTrue(scrollBar.waitForExistence(timeout: 5))
-        let position = scrollBar.value.map { String(describing: $0) }
-        XCTAssertNotNil(position)
+        // Compare the rows on screen, not the scroll bar's value: that value is a fraction of the
+        // content height, which shifts while a List re-estimates row heights even though the
+        // rows themselves stay put.
+        let anchor = visibleRow(in: list, prefix: "Work 42-")
+        XCTAssertNotNil(anchor)
         openGoals()
         app.buttons["navigate-tasks"].firstMatch.click()
         XCTAssertEqual(taskSearch.value as? String, "Work 42-")
-        XCTAssertEqual(scrollBar.value.map { String(describing: $0) }, position)
+        assertRow(anchor, staysIn: list, prefix: "Work 42-")
 
         let window = app.windows["main"]
         let toggle = window.buttons["sidebar-toggle"]
@@ -579,7 +621,7 @@ final class DisciplinaUITests: XCTestCase {
         }
         FileHandle.standardError.write(Data("SIDEBAR_PROFILE_END\n".utf8))
         XCTAssertEqual(taskSearch.value as? String, "Work 42-")
-        XCTAssertEqual(scrollBar.value.map { String(describing: $0) }, position)
+        assertRow(anchor, staysIn: list, prefix: "Work 42-")
     }
 
     // MARK: Scroll performance (10,000 tasks, running timer)

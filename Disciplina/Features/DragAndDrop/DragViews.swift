@@ -166,14 +166,16 @@ struct DropGap: View {
     }
 }
 
-/// The rows of a drop zone inside a `List`, each tagged with its item's id for selection.
+/// The rows of a drop zone inside a `List`, each tagged with its item's id for selection and
+/// given its row background (row traits only count on a row's outermost view).
 ///
 /// Every element is exactly one view (the gap or the row, inside one container), so the
 /// `List` can count rows without building them. Content that might be a gap or a row,
 /// or a custom view wrapping the `ForEach`, makes it build every row on each update: with
 /// 10,000 tasks a search keystroke took over half a second instead of tens of milliseconds.
-@MainActor func dropZoneListRows<Item: Identifiable, Row: View>(
-    _ items: [Item], zone: DropZone, controller: ReorderDragController, @ViewBuilder row: @escaping (Item) -> Row
+@MainActor func dropZoneListRows<Item: Identifiable, Row: View, Background: View>(
+    _ items: [Item], zone: DropZone, controller: ReorderDragController,
+    background: @escaping (Item) -> Background, @ViewBuilder row: @escaping (Item) -> Row
 ) -> some View where Item.ID == UUID {
     ForEach(dropZoneEntries(items, zone: zone, controller: controller)) { entry in
         ZStack(alignment: .leading) {
@@ -182,8 +184,8 @@ struct DropGap: View {
             case .item(let item): row(item)
             }
         }
-        // The selection tag must sit on the outermost view of the row.
-        .tag(entry.itemID)
+        .listRowBackground(entry.item.map(background))
+        .tag(entry.item?.id)
     }
 }
 
@@ -201,7 +203,7 @@ struct DropGap: View {
 /// One element of a drop zone: always exactly one view, so a `List` can count rows cheaply.
 enum DropZoneEntry<Item: Identifiable>: Identifiable where Item.ID == UUID {
     case gap(String), item(Item)
-    var itemID: UUID? { if case .item(let item) = self { item.id } else { nil } }
+    var item: Item? { if case .item(let item) = self { item } else { nil } }
     var id: AnyHashable {
         switch self {
         case .gap(let id): id

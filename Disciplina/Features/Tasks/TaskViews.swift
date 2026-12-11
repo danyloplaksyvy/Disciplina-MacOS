@@ -190,6 +190,22 @@ private struct TitleEditorClickMonitor: NSViewRepresentable {
     }
 }
 
+/// A task row's selection background. Lists apply it with `listRowBackground` on the row's
+/// outermost view; see `dropZoneListRows`.
+struct TaskRowBackground: View {
+    let selected: Bool
+    let selectionFocused: Bool
+    @Environment(\.controlActiveState) private var controlActiveState
+    var body: some View {
+        if selected {
+            Color(nsColor: controlActiveState != .inactive && selectionFocused
+                  ? .selectedContentBackgroundColor : .unemphasizedSelectedContentBackgroundColor)
+        } else {
+            Color.clear
+        }
+    }
+}
+
 struct TaskRowView: View {
     let item: TodoItem
     let store: TaskStore
@@ -200,9 +216,6 @@ struct TaskRowView: View {
     private var emphasized: Bool { controlActiveState != .inactive && selectionFocused }
     private var rowColor: Color {
         selected ? Color(nsColor: emphasized ? .alternateSelectedControlTextColor : .unemphasizedSelectedTextColor) : .primary
-    }
-    private var rowBackground: Color {
-        selected ? Color(nsColor: emphasized ? .selectedContentBackgroundColor : .unemphasizedSelectedContentBackgroundColor) : .clear
     }
     @State private var recurringDelete = false
     var details: () -> Void = {}
@@ -254,7 +267,6 @@ struct TaskRowView: View {
                 }
             }
         }.foregroundStyle(rowColor).disabled(store.unavailable)
-            .listRowBackground(rowBackground)
             .confirmationDialog("Delete recurring task?", isPresented: $recurringDelete, titleVisibility: .visible) {
                 Button("Skip this occurrence", role: .destructive) { delete(.skip) }
                 Button("Stop repeating and delete", role: .destructive) { delete(.stop) }
@@ -734,13 +746,13 @@ struct MainTaskWindowView: View {
             let unfinishedZone = DropZone.plan(today, completed: false)
             let completedZone = DropZone.plan(today, completed: true)
             Section {
-                dropZoneListRows(plan?.unfinished ?? [], zone: unfinishedZone, controller: drag) { item in
+                dropZoneListRows(plan?.unfinished ?? [], zone: unfinishedZone, controller: drag, background: rowBackground) { item in
                     taskRow(item, zone: unfinishedZone, destinations: destinations)
                 }
                 if let plan, !plan.completed.isEmpty {
                     Section {
                         if completedExpanded || query.isActive {
-                            dropZoneListRows(plan.completed, zone: completedZone, controller: drag) { item in
+                            dropZoneListRows(plan.completed, zone: completedZone, controller: drag, background: rowBackground) { item in
                                 taskRow(item, zone: completedZone, destinations: destinations)
                             }
                         }
@@ -934,7 +946,7 @@ struct MainTaskWindowView: View {
     @ViewBuilder private func group(_ title: String, _ items: [TodoItem], zone: DropZone, destinations: [LocalDay]) -> some View {
         if !items.isEmpty || drag.slot?.zone == zone {
             Section {
-                dropZoneListRows(items, zone: zone, controller: drag) { item in
+                dropZoneListRows(items, zone: zone, controller: drag, background: rowBackground) { item in
                     taskRow(item, zone: zone, destinations: destinations)
                 }
             } header: {
@@ -947,6 +959,10 @@ struct MainTaskWindowView: View {
 
     /// One row. `dropZoneListRows` supplies its identity and selection tag on the outermost
     /// view; an extra `.id` here is unnecessary for `scrollTo` and costs List performance.
+    private func rowBackground(_ item: TodoItem) -> TaskRowBackground {
+        TaskRowBackground(selected: selection == item.id, selectionFocused: listHasFocus)
+    }
+
     @ViewBuilder private func taskRow(_ item: TodoItem, zone: DropZone, destinations: [LocalDay]) -> some View {
         let ordered = item.plannedDay.flatMap { results.canReorder(on: $0) ? results.plannedDays[$0]?.unfinished : nil }
         let index = ordered?.firstIndex { $0.id == item.id }
