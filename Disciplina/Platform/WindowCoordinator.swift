@@ -30,6 +30,7 @@ final class AppCoordinator: NSObject, NSApplicationDelegate {
         if !quietLaunch { Self.showMain?() }
         #if DEBUG || SEARCH_PROFILING
         ScrollBenchmark.startIfRequested()
+        SearchBenchmark.startIfRequested()
         #endif
     }
 

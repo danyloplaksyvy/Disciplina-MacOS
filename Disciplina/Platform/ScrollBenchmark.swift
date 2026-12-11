@@ -98,4 +98,49 @@ final class ScrollBenchmark: NSObject {
         NSApp.terminate(nil)
     }
 }
+
+/// Profiling aid: `--search-benchmark <query>` types the query into the task search one
+/// character at a time and reports how long each keystroke keeps the main thread busy.
+@MainActor
+enum SearchBenchmark {
+    static func startIfRequested() {
+        let arguments = ProcessInfo.processInfo.arguments
+        guard let index = arguments.firstIndex(of: "--search-benchmark"), index + 1 < arguments.count else { return }
+        let query = arguments[index + 1]
+        Task { @MainActor in
+            try? await Task.sleep(for: .seconds(3))
+            NotificationCenter.default.post(name: .focusTaskSearch, object: nil)
+            try? await Task.sleep(for: .seconds(1))
+            guard let field = NSApp.windows.lazy.compactMap({ $0.contentView.flatMap(searchField) }).first else {
+                report("error=no-search-field"); return
+            }
+            var samples: [Double] = []
+            var text = ""
+            for character in query {
+                text.append(character)
+                let start = ContinuousClock.now
+                field.stringValue = text
+                NotificationCenter.default.post(name: NSControl.textDidChangeNotification, object: field)
+                // Resumes only once the main actor is free again, after the list has updated.
+                try? await Task.sleep(for: .milliseconds(1))
+                let elapsed = start.duration(to: .now).components
+                samples.append(Double(elapsed.seconds) * 1000 + Double(elapsed.attoseconds) / 1e15)
+            }
+            report(String(format: "keystrokes=%d total_ms=%.0f mean_ms=%.0f worst_ms=%.0f samples=%@", samples.count,
+                          samples.reduce(0, +), samples.reduce(0, +) / Double(samples.count), samples.max() ?? 0,
+                          samples.map { String(format: "%.0f", $0) }.joined(separator: ",")))
+        }
+    }
+
+    private static func searchField(in view: NSView) -> NSSearchField? {
+        if let field = view as? NSSearchField, field.accessibilityIdentifier() == "task-search" { return field }
+        for subview in view.subviews { if let field = searchField(in: subview) { return field } }
+        return nil
+    }
+
+    private static func report(_ line: String) {
+        FileHandle.standardError.write(Data("SEARCH_BENCHMARK \(line)\n".utf8))
+        NSApp.terminate(nil)
+    }
+}
 #endif

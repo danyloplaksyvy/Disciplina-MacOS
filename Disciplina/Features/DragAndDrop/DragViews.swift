@@ -153,24 +153,61 @@ struct DropGap: View {
 }
 
 /// Inserts a `DropGap` into a zone's rows when the open slot belongs to it.
-struct DropZoneRows<Item: Identifiable, Row: View>: View where Item.ID == UUID {
-    let items: [Item]
-    let zone: DropZone
-    let controller: ReorderDragController
-    @ViewBuilder let row: (Item) -> Row
-
-    var body: some View {
-        let slot = controller.slot?.zone == zone ? controller.slot : nil
-        ForEach(items) { item in
-            if let slot, slot.before == item.id { DropGap(controller: controller, zone: zone).id(gapID) }
-            row(item)
-        }
-        if let slot, slot.before == nil || !items.contains(where: { $0.id == slot.before }) {
-            DropGap(controller: controller, zone: zone).id(gapID)
+/// The rows of a drop zone in a stack, with the drop gap where a drag would land.
+/// Inside a `List`, use `dropZoneListRows` instead.
+@MainActor @ViewBuilder func dropZoneRows<Item: Identifiable, Row: View>(
+    _ items: [Item], zone: DropZone, controller: ReorderDragController, @ViewBuilder row: @escaping (Item) -> Row
+) -> some View where Item.ID == UUID {
+    ForEach(dropZoneEntries(items, zone: zone, controller: controller)) { entry in
+        switch entry {
+        case .gap: DropGap(controller: controller, zone: zone)
+        case .item(let item): row(item)
         }
     }
+}
 
-    private var gapID: String { "drop-gap-\(zone)" }
+/// The rows of a drop zone inside a `List`, each tagged with its item's id for selection.
+///
+/// Every element is exactly one view (the gap or the row, inside one container), so the
+/// `List` can count rows without building them. Content that might be a gap or a row,
+/// or a custom view wrapping the `ForEach`, makes it build every row on each update: with
+/// 10,000 tasks a search keystroke took over half a second instead of tens of milliseconds.
+@MainActor func dropZoneListRows<Item: Identifiable, Row: View>(
+    _ items: [Item], zone: DropZone, controller: ReorderDragController, @ViewBuilder row: @escaping (Item) -> Row
+) -> some View where Item.ID == UUID {
+    ForEach(dropZoneEntries(items, zone: zone, controller: controller)) { entry in
+        ZStack(alignment: .leading) {
+            switch entry {
+            case .gap: DropGap(controller: controller, zone: zone)
+            case .item(let item): row(item)
+            }
+        }
+        // The selection tag must sit on the outermost view of the row.
+        .tag(entry.itemID)
+    }
+}
+
+@MainActor private func dropZoneEntries<Item: Identifiable>(
+    _ items: [Item], zone: DropZone, controller: ReorderDragController
+) -> [DropZoneEntry<Item>] where Item.ID == UUID {
+    var entries = items.map(DropZoneEntry.item)
+    if let slot = controller.slot, slot.zone == zone {
+        let index = slot.before.flatMap { before in items.firstIndex { $0.id == before } } ?? entries.count
+        entries.insert(.gap("drop-gap-\(zone)"), at: index)
+    }
+    return entries
+}
+
+/// One element of a drop zone: always exactly one view, so a `List` can count rows cheaply.
+enum DropZoneEntry<Item: Identifiable>: Identifiable where Item.ID == UUID {
+    case gap(String), item(Item)
+    var itemID: UUID? { if case .item(let item) = self { item.id } else { nil } }
+    var id: AnyHashable {
+        switch self {
+        case .gap(let id): id
+        case .item(let item): item.id
+        }
+    }
 }
 
 private struct DragOverlay<Preview: View>: View {

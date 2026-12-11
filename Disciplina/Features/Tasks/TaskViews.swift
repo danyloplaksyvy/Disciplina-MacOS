@@ -734,13 +734,13 @@ struct MainTaskWindowView: View {
             let unfinishedZone = DropZone.plan(today, completed: false)
             let completedZone = DropZone.plan(today, completed: true)
             Section {
-                DropZoneRows(items: plan?.unfinished ?? [], zone: unfinishedZone, controller: drag) { item in
+                dropZoneListRows(plan?.unfinished ?? [], zone: unfinishedZone, controller: drag) { item in
                     taskRow(item, zone: unfinishedZone, destinations: destinations)
                 }
                 if let plan, !plan.completed.isEmpty {
                     Section {
                         if completedExpanded || query.isActive {
-                            DropZoneRows(items: plan.completed, zone: completedZone, controller: drag) { item in
+                            dropZoneListRows(plan.completed, zone: completedZone, controller: drag) { item in
                                 taskRow(item, zone: completedZone, destinations: destinations)
                             }
                         }
@@ -934,7 +934,7 @@ struct MainTaskWindowView: View {
     @ViewBuilder private func group(_ title: String, _ items: [TodoItem], zone: DropZone, destinations: [LocalDay]) -> some View {
         if !items.isEmpty || drag.slot?.zone == zone {
             Section {
-                DropZoneRows(items: items, zone: zone, controller: drag) { item in
+                dropZoneListRows(items, zone: zone, controller: drag) { item in
                     taskRow(item, zone: zone, destinations: destinations)
                 }
             } header: {
@@ -945,8 +945,8 @@ struct MainTaskWindowView: View {
         }
     }
 
-    /// One row. Selection background, tag and id must sit on the outermost view or the
-    /// List cannot draw the selected row's background.
+    /// One row. `dropZoneListRows` supplies its identity and selection tag on the outermost
+    /// view; an extra `.id` here is unnecessary for `scrollTo` and costs List performance.
     @ViewBuilder private func taskRow(_ item: TodoItem, zone: DropZone, destinations: [LocalDay]) -> some View {
         let ordered = item.plannedDay.flatMap { results.canReorder(on: $0) ? results.plannedDays[$0]?.unfinished : nil }
         let index = ordered?.firstIndex { $0.id == item.id }
@@ -956,7 +956,6 @@ struct MainTaskWindowView: View {
             moveUp: index.map { $0 > 0 } == true ? { step(item, by: -1) } : nil,
             moveDown: index.map { $0 + 1 < (ordered?.count ?? 0) } == true ? { step(item, by: 1) } : nil)
             .dropRow(item.id, zone: zone, controller: drag)
-            .tag(item.id).id(item.id)
     }
 
     private func move(_ id: UUID, to day: LocalDay, before anchor: UUID? = nil) -> Bool {
@@ -1027,7 +1026,7 @@ struct MenuBarTaskView: View {
             ScrollView {
                 if !store.unavailable {
                     VStack(spacing: 4) {
-                        DropZoneRows(items: store.relevant, zone: .popover, controller: drag) { item in
+                        dropZoneRows(store.relevant, zone: .popover, controller: drag) { item in
                             TaskRowView(item: item, store: store, compact: true, compactEdit: { edit(item) }, drag: drag, dragZone: .popover)
                                 .dropRow(item.id, zone: .popover, controller: drag)
                                 .transition(reduceMotion ? .identity : .opacity.combined(with: .move(edge: .top)))

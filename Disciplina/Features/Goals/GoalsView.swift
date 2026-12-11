@@ -141,7 +141,7 @@ struct GoalDetailView: View {
                     }
                     GoalProgressView(progress: store.goalProgress.progress[goal.id] ?? .init())
                     VStack(spacing: 2) {
-                        DropZoneRows(items: milestones, zone: milestoneZone, controller: drag) { milestone in
+                        dropZoneRows(milestones, zone: milestoneZone, controller: drag) { milestone in
                             VStack(spacing: 2) {
                                 milestoneRow(milestone)
                                 if milestone.id != milestones.last?.id { Divider().accessibilityHidden(true) }
@@ -302,7 +302,7 @@ struct GoalDetailView: View {
             Text(title).font(.headline)
                 .frame(maxWidth: .infinity, alignment: .leading)
                 .dropAnchor(zone, before: tasks.first?.id, controller: drag)
-            DropZoneRows(items: tasks, zone: zone, controller: drag) { task in
+            dropZoneRows(tasks, zone: zone, controller: drag) { task in
                 TaskRowView(item: task, store: store, details: { openTask(task.id) },
                             supportingText: { [store, goalID = goal.id] in
                                 "\(DurationText.concise(store.total(task.id))) task total · \(DurationText.concise(store.goalTotal(goalID, taskID: task.id))) to this goal"
