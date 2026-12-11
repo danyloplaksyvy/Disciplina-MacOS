@@ -17,6 +17,7 @@ final class AppDependencies {
     private var capture: QuickCapturePanel?
     private var hotkeys: HotkeyService?
     private var menuBar: MenuBarCoordinator?
+    private let automation = AutomationServer(tools: AutomationTools(store: IntentBridge.store))
     private var mainWindow: NSWindowController?
     private var ticker: Task<Void, Never>?
     private var dayTimer: Timer?
@@ -68,6 +69,8 @@ final class AppDependencies {
         load()
         ensureMenu()
         if !testingMode { menuHelper.start() }
+        // UI tests use a separate port, so an assistant never reaches a test store by accident.
+        automation.start(testing: testingMode)
         if hotkeys == nil && (!testingMode || ProcessInfo.processInfo.arguments.contains("--enable-test-shortcut")) {
             hotkeys = HotkeyService { [weak self] in self?.showCapture() }
         }

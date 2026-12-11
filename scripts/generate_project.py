@@ -28,7 +28,8 @@ for name, folder, productType, extension in [
     ('Disciplina', 'Disciplina', 'com.apple.product-type.application', 'app'),
     ('DisciplinaTests', 'DisciplinaTests', 'com.apple.product-type.bundle.unit-test', 'xctest'),
     ('DisciplinaUITests', 'DisciplinaUITests', 'com.apple.product-type.bundle.ui-testing', 'xctest'),
-    ('DisciplinaHelper', 'DisciplinaHelper', 'com.apple.product-type.application', 'app')]:
+    ('DisciplinaHelper', 'DisciplinaHelper', 'com.apple.product-type.application', 'app'),
+    ('DisciplinaMCP', 'DisciplinaMCP', 'com.apple.product-type.tool', '')]:
     files = []
     builds = []
     resourceBuilds = []
@@ -37,13 +38,20 @@ for name, folder, productType, extension in [
         ref = add(relative, obj(isa='PBXFileReference', lastKnownFileType='sourcecode.swift', path=quote(relative), sourceTree=quote('SOURCE_ROOT')))
         files.append(ref)
         builds.append(add(relative + '-build', obj(isa='PBXBuildFile', fileRef=ref)))
+    if name == 'DisciplinaMCP':
+        # The MCP server lists the same tools the app runs.
+        shared = 'Disciplina/Automation/AutomationCatalog.swift'
+        builds.append(add(name + ':' + shared + '-build', obj(isa='PBXBuildFile', fileRef=ident(shared))))
     if name == 'Disciplina':
         catalog = 'Disciplina/Assets.xcassets'
         ref = add(catalog, obj(isa='PBXFileReference', lastKnownFileType='folder.assetcatalog', path=quote(catalog), sourceTree=quote('SOURCE_ROOT')))
         files.append(ref)
         resourceBuilds.append(add(catalog + '-build', obj(isa='PBXBuildFile', fileRef=ref)))
     groups.append(add(folder+'-group', obj(isa='PBXGroup', children=array(files), name=quote(folder), sourceTree=quote('<group>'))))
-    product = add(name+'-product', obj(isa='PBXFileReference', explicitFileType=quote('wrapper.application' if extension == 'app' else 'wrapper.cfbundle'), includeInIndex='0', path=quote(name+'.'+extension), sourceTree='BUILT_PRODUCTS_DIR'))
+    if name == 'DisciplinaMCP':
+        product = add(name+'-product', obj(isa='PBXFileReference', explicitFileType=quote('compiled.mach-o.executable'), includeInIndex='0', path=quote('disciplina-mcp'), sourceTree='BUILT_PRODUCTS_DIR'))
+    else:
+        product = add(name+'-product', obj(isa='PBXFileReference', explicitFileType=quote('wrapper.application' if extension == 'app' else 'wrapper.cfbundle'), includeInIndex='0', path=quote(name+'.'+extension), sourceTree='BUILT_PRODUCTS_DIR'))
     products.append(product)
     sources = add(name+'-sources', obj(isa='PBXSourcesBuildPhase', buildActionMask='2147483647', files=array(builds), runOnlyForDeploymentPostprocessing='0'))
     frameworks = add(name+'-frameworks', obj(isa='PBXFrameworksBuildPhase', buildActionMask='2147483647', files=array([packageBuild] if name == 'Disciplina' else []), runOnlyForDeploymentPostprocessing='0'))
@@ -55,6 +63,9 @@ for name, folder, productType, extension in [
             settings.update(INFOPLIST_FILE=quote('Config/Info.plist'), CODE_SIGN_ENTITLEMENTS=quote('Config/Disciplina.entitlements'), ENABLE_APP_SANDBOX='YES', ASSETCATALOG_COMPILER_APPICON_NAME='AppIcon')
         elif name == 'DisciplinaHelper':
             settings.update(INFOPLIST_FILE=quote('Config/Helper-Info.plist'), CODE_SIGN_ENTITLEMENTS=quote('Config/DisciplinaHelper.entitlements'), ENABLE_APP_SANDBOX='YES', SKIP_INSTALL='YES')
+        elif name == 'DisciplinaMCP':
+            # Started by an assistant, outside the app's sandbox; it only relays to the app.
+            settings.update(PRODUCT_NAME=quote('disciplina-mcp'), ENABLE_APP_SANDBOX='NO', SKIP_INSTALL='YES')
         else:
             settings['GENERATE_INFOPLIST_FILE'] = 'YES'
             if name == 'DisciplinaTests':
@@ -69,8 +80,12 @@ for name, folder, productType, extension in [
         proxy = add('DisciplinaHelper-proxy', obj(isa='PBXContainerItemProxy', containerPortal=project, proxyType='1', remoteGlobalIDString=ident('DisciplinaHelper-target'), remoteInfo='DisciplinaHelper'))
         deps.append(add('DisciplinaHelper-dependency', obj(isa='PBXTargetDependency', target=ident('DisciplinaHelper-target'), targetProxy=proxy)))
         embed = add('DisciplinaHelper-embed-build', obj(isa='PBXBuildFile', fileRef=ident('DisciplinaHelper-product'), settings=obj(ATTRIBUTES='(RemoveHeadersOnCopy, CodeSignOnCopy, )')))
+        mcpProxy = add('DisciplinaMCP-proxy', obj(isa='PBXContainerItemProxy', containerPortal=project, proxyType='1', remoteGlobalIDString=ident('DisciplinaMCP-target'), remoteInfo='DisciplinaMCP'))
+        deps.append(add('DisciplinaMCP-dependency', obj(isa='PBXTargetDependency', target=ident('DisciplinaMCP-target'), targetProxy=mcpProxy)))
+        mcpEmbed = add('DisciplinaMCP-embed-build', obj(isa='PBXBuildFile', fileRef=ident('DisciplinaMCP-product'), settings=obj(ATTRIBUTES='(CodeSignOnCopy, )')))
+        phases.append(add('Disciplina-embed-mcp', obj(isa='PBXCopyFilesBuildPhase', buildActionMask='2147483647', dstPath=quote(''), dstSubfolderSpec='6', files=array([mcpEmbed]), name=quote('Embed MCP Server'), runOnlyForDeploymentPostprocessing='0')))
         phases.append(add('Disciplina-embed-login-items', obj(isa='PBXCopyFilesBuildPhase', buildActionMask='2147483647', dstPath=quote('Contents/Library/LoginItems'), dstSubfolderSpec='1', files=array([embed]), name=quote('Embed Login Items'), runOnlyForDeploymentPostprocessing='0')))
-    elif name != 'DisciplinaHelper':
+    elif name not in ('DisciplinaHelper', 'DisciplinaMCP'):
         proxy = add(name+'-proxy', obj(isa='PBXContainerItemProxy', containerPortal=project, proxyType='1', remoteGlobalIDString=ident('Disciplina-target'), remoteInfo='Disciplina'))
         deps.append(add(name+'-dependency', obj(isa='PBXTargetDependency', target=ident('Disciplina-target'), targetProxy=proxy)))
     targets.append(add(name+'-target', obj(isa='PBXNativeTarget', buildConfigurationList=configList, buildPhases=array(phases), buildRules='()', dependencies=array(deps), name=name, packageProductDependencies=array([packageProduct] if name == 'Disciplina' else []), productName=name, productReference=product, productType=quote(productType))))
