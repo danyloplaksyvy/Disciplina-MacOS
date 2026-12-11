@@ -1,0 +1,7 @@
+// Copy to Signing.local.xcconfig (gitignored) to sign local builds with your team.
+// Your team ID is the OU field of your "Apple Development" certificate, or in
+// Xcode → Settings → Accounts. A free Personal Team works.
+// Command-line builds need -allowProvisioningUpdates; scripts/build-local-app.sh passes it.
+CODE_SIGN_STYLE = Automatic
+CODE_SIGN_IDENTITY = Apple Development
+DEVELOPMENT_TEAM = YOUR_TEAM_ID

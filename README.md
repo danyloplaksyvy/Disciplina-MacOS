@@ -46,9 +46,15 @@ Drag any task by its row body to any visible place in the list. The row lifts, a
 
 Storage uses schema V9 and JSON backup format 8. Backup formats 1–5 restore without planning assignments, formats 1–6 restore with tasks unclassified, and formats 1–7 restore without manual list order. See [drag-and-drop notes](docs/V1.3.0-IMPLEMENTATION.md), [implementation notes](docs/V1.2.0-IMPLEMENTATION.md) and [validation evidence](docs/VALIDATION.md).
 
+## Shortcuts and Siri
+
+Disciplina offers actions in the Shortcuts app: **Create Goal** (with milestones, saved together), **Add Milestones**, **Get Active Goals**, **Add Task**, **Plan Task for Today**, **Get Today's Tasks**, **Complete Task**, **Start Task Timer** and **Pause Timer**. Milestone inputs accept a list or text with one milestone per line, so the output of an AI model can be passed straight in; list markers such as "-" or "1." are removed. Goals and tasks are returned as entities whose title, status, progress, milestones and tracked minutes can be read by later steps. Every action goes through the same validated store as the app's windows, and nothing leaves the Mac unless a shortcut you build sends it somewhere.
+
+The actions run only in a team-signed build; with the default ad-hoc signature Shortcuts lists them but cannot reach the app. To sign local builds, copy `Config/Signing.local.xcconfig.example` to `Config/Signing.local.xcconfig` (gitignored), set your team ID (a free Personal Team works), and build with `scripts/build-local-app.sh`. Shortcuts indexes the app once it is in `/Applications` or `~/Applications`.
+
 ## Development
 
-Open `Disciplina.xcodeproj` in Xcode 26 or newer with Swift 6.2 or newer. Select the **Disciplina** scheme and **My Mac**. The project uses ad-hoc signing and requires no paid Apple Developer membership for development builds. KeyboardShortcuts 3.1.0 is the only application dependency; its exact resolution is committed in the Xcode workspace.
+Open `Disciplina.xcodeproj` in Xcode 26 or newer with Swift 6.2 or newer. Select the **Disciplina** scheme and **My Mac**. The project uses ad-hoc signing by default and requires no paid Apple Developer membership for development builds. Signing settings live in `Config/Signing.xcconfig`; an optional, gitignored `Config/Signing.local.xcconfig` switches local builds to your team. KeyboardShortcuts 3.1.0 is the only application dependency; its exact resolution is committed in the Xcode workspace.
 
 ```sh
 xcodebuild test -project Disciplina.xcodeproj -scheme Disciplina \

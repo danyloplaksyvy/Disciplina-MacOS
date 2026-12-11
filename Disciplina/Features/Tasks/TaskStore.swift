@@ -199,14 +199,21 @@ final class TaskStore {
     }
 
     @discardableResult func create(title: String, goalID: UUID? = nil, calendar: Calendar = LocalDay.calendar()) -> Bool {
-        mutate {
+        addTask(title: title, goalID: goalID, calendar: calendar) != nil
+    }
+    /// Creates a task planned for its creation day and returns its identifier once committed.
+    @discardableResult func addTask(title: String, goalID: UUID? = nil, calendar: Calendar = LocalDay.calendar()) -> UUID? {
+        var id: UUID?
+        let saved = mutate {
             let created = try service.create(title: title, goalID: goalID, calendar: calendar)
-            if LocalDay(created, calendar: calendar) != today || groupingCalendar.timeZone != calendar.timeZone {
-                groupingDate = created
+            id = created.id
+            if LocalDay(created.createdAt, calendar: calendar) != today || groupingCalendar.timeZone != calendar.timeZone {
+                groupingDate = created.createdAt
                 groupingCalendar = calendar
                 calendarRevision += 1
             }
         }
+        return saved ? id : nil
     }
     @discardableResult func setType(taskID: UUID, type: TaskType?) -> Bool {
         mutate { try service.setType(taskID: taskID, type: type) }
@@ -393,6 +400,16 @@ final class TaskStore {
         var result: UUID?
         let saved = mutate { result = try goalService.save(id: id, title: title, criteria: criteria, targetDay: targetDay) }
         return saved ? result : nil
+    }
+    /// Creates a goal and its milestones in one commit, so a failure leaves nothing behind.
+    @discardableResult func createGoal(title: String, criteria: String, targetDay: LocalDay?, milestones: [String]) -> UUID? {
+        var result: UUID?
+        let saved = mutate { result = try goalService.create(title: title, criteria: criteria, targetDay: targetDay, milestones: milestones) }
+        return saved ? result : nil
+    }
+    /// Appends milestones to a goal in one commit.
+    @discardableResult func addMilestones(goalID: UUID, titles: [String]) -> Bool {
+        mutate { try goalService.addMilestones(goalID: goalID, titles: titles) }
     }
     @discardableResult func goalTransition(_ id: UUID, _ action: GoalService.Lifecycle) -> Bool {
         mutate { try goalService.transition(id, action) }

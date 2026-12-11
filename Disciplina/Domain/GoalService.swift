@@ -23,6 +23,20 @@ final class GoalService {
         guard !value.isEmpty, value.count <= 200, value.rangeOfCharacter(from: .newlines) == nil else { throw GoalError.invalidMilestone }
         return value
     }
+    /// Splits pasted or generated text into milestone titles: one per line, list markers
+    /// ("-", "*", "•", "1." or "1)") and blank lines dropped.
+    static func milestoneLines(_ values: [String]) -> [String] {
+        values.flatMap { $0.components(separatedBy: .newlines) }.compactMap { line in
+            var text = Substring(line.trimmingCharacters(in: .whitespaces))
+            if let first = text.first, "-*•".contains(first), text.dropFirst().first?.isWhitespace != false { text = text.dropFirst() }
+            else if let marker = text.firstIndex(where: { $0 == "." || $0 == ")" }), marker > text.startIndex,
+                    text[..<marker].allSatisfy(\.isNumber), text[text.index(after: marker)...].first?.isWhitespace != false {
+                text = text[text.index(after: marker)...]
+            }
+            let title = text.trimmingCharacters(in: .whitespaces)
+            return title.isEmpty ? nil : title
+        }
+    }
     @discardableResult func save(id: UUID?, title: String, criteria: String, targetDay: LocalDay?) throws -> UUID {
         let title = try Self.title(title), criteria = try Self.criteria(criteria)
         if let targetDay { _ = try targetDay.date() }
@@ -78,6 +92,31 @@ final class GoalService {
             } else {
                 state.milestones.append(Milestone(id: makeID(), goalID: goalID, title: title,
                     sortOrder: state.milestones.filter { $0.goalID == goalID }.count, createdAt: date, updatedAt: date))
+            }
+        }
+    }
+    /// A new goal with its milestones, committed together.
+    @discardableResult func create(title: String, criteria: String, targetDay: LocalDay?, milestones: [String]) throws -> UUID {
+        let title = try Self.title(title), criteria = try Self.criteria(criteria)
+        let milestones = try milestones.map(Self.milestoneTitle)
+        if let targetDay { _ = try targetDay.date() }
+        var state = try repository.snapshot()
+        let date = now(), id = makeID()
+        state.goals.append(Goal(id: id, title: title, successCriteria: criteria, targetDay: targetDay, createdAt: date, updatedAt: date))
+        for (index, milestone) in milestones.enumerated() {
+            state.milestones.append(Milestone(id: makeID(), goalID: id, title: milestone, sortOrder: index, createdAt: date, updatedAt: date))
+        }
+        try repository.commit(state); return id
+    }
+    /// Appends milestones after the goal's existing ones, committed together.
+    func addMilestones(goalID: UUID, titles: [String]) throws {
+        let titles = try titles.map(Self.milestoneTitle)
+        guard !titles.isEmpty else { return }
+        try change(goalID) { state, _, date in
+            let start = state.milestones.filter { $0.goalID == goalID }.count
+            for (offset, title) in titles.enumerated() {
+                state.milestones.append(Milestone(id: makeID(), goalID: goalID, title: title,
+                    sortOrder: start + offset, createdAt: date, updatedAt: date))
             }
         }
     }
