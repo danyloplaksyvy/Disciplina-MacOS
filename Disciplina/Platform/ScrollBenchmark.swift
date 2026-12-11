@@ -132,6 +132,26 @@ enum SearchBenchmark {
         }
     }
 
+    /// UI test aid: `--initial-search <query>` fills the task search once the window is up,
+    /// as typing it would. With 10,000 tasks on screen every accessibility query walks every
+    /// row, which takes CI's runners a minute; filtered first, the tests query 100 rows.
+    static func applyInitialSearchIfRequested() {
+        let arguments = ProcessInfo.processInfo.arguments
+        guard let index = arguments.firstIndex(of: "--initial-search"), index + 1 < arguments.count else { return }
+        let query = arguments[index + 1]
+        Task { @MainActor in
+            for _ in 0..<60 {
+                NotificationCenter.default.post(name: .focusTaskSearch, object: nil)
+                try? await Task.sleep(for: .milliseconds(500))
+                if let field = NSApp.windows.lazy.compactMap({ $0.contentView.flatMap(searchField) }).first {
+                    field.stringValue = query
+                    NotificationCenter.default.post(name: NSControl.textDidChangeNotification, object: field)
+                    return
+                }
+            }
+        }
+    }
+
     private static func searchField(in view: NSView) -> NSSearchField? {
         if let field = view as? NSSearchField, field.accessibilityIdentifier() == "task-search" { return field }
         for subview in view.subviews { if let field = searchField(in: subview) { return field } }

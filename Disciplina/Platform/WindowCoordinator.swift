@@ -31,6 +31,7 @@ final class AppCoordinator: NSObject, NSApplicationDelegate {
         #if DEBUG || SEARCH_PROFILING
         ScrollBenchmark.startIfRequested()
         SearchBenchmark.startIfRequested()
+        SearchBenchmark.applyInitialSearchIfRequested()
         #endif
     }
 

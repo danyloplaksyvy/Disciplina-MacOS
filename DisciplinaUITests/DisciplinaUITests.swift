@@ -159,12 +159,13 @@ final class DisciplinaUITests: XCTestCase {
 
     func testTaskDraggingWithTenThousandStoredTasks() {
         app.terminate()
-        app.launchArguments = ["--ui-testing", "--seed-goals-performance", "--seed-drag-performance"]
+        // Start filtered: with all 10,000 rows on screen, each accessibility query walks every
+        // row, and on CI a single one took over a minute. Typing the search is measured by
+        // scripts/run-benchmarks.sh instead.
+        app.launchArguments = ["--ui-testing", "--seed-goals-performance", "--seed-drag-performance",
+                               "--initial-search", "Work 42-"]
         app.launch()
-        XCTAssertTrue(app.textFields["new-task"].waitForExistence(timeout: 60))
-        app.typeKey("f", modifierFlags: .command)
-        taskSearch.typeText("Work 42-")
-        XCTAssertTrue(app.staticTexts["100 of 10000 tasks · Local storage"].waitForExistence(timeout: 15))
+        XCTAssertTrue(app.staticTexts["100 of 10000 tasks · Local storage"].waitForExistence(timeout: 60))
 
         let list = app.outlines["main-task-list"]
         let first = list.staticTexts["Work 42-1"]
