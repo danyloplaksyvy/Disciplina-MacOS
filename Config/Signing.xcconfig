@@ -1,0 +1,10 @@
+// Code signing for every target.
+//
+// Ad-hoc by default: this is what CI and fresh clones build, with no Apple account needed.
+// Shortcuts and Siri actions need a team signature, so for local builds copy
+// Signing.local.xcconfig.example to Signing.local.xcconfig (gitignored) and set your team.
+CODE_SIGN_IDENTITY = -
+CODE_SIGN_STYLE = Manual
+DEVELOPMENT_TEAM =
+
+#include? "Signing.local.xcconfig"

@@ -54,6 +54,7 @@ final class AppDependencies {
                 exit(EXIT_FAILURE)
             }
         }
+        IntentBridge.dependencies = self
         AppCoordinator.showMain = { [weak self] in self?.showMain() }
         AppCoordinator.startServices = { [weak self] in self?.startServices() }
     }
