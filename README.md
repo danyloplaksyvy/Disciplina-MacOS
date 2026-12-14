@@ -52,6 +52,26 @@ Disciplina offers actions in the Shortcuts app: **Create Goal** (with milestones
 
 The actions run only in a team-signed build; with the default ad-hoc signature Shortcuts lists them but cannot reach the app. To sign local builds, copy `Config/Signing.local.xcconfig.example` to `Config/Signing.local.xcconfig` (gitignored), set your team ID (a free Personal Team works), and build with `scripts/build-local-app.sh`. Shortcuts indexes the app once it is in `/Applications` or `~/Applications`.
 
+## AI assistants (MCP)
+
+Disciplina ships a [Model Context Protocol](https://modelcontextprotocol.io) server inside the app, at `Disciplina.app/Contents/MacOS/disciplina-mcp`. Assistants that support MCP, such as Claude Desktop and Claude Code, can then read and plan your work: get an overview of today, list goals and tasks, create a goal with milestones, add milestones, complete milestones and tasks, plan a task for today, and start or pause the timer. There are no delete tools.
+
+The server speaks MCP over stdio and relays each call to the running app on a local Mach port; it never opens the database. If Disciplina is not running it starts it in the background, without a window. Nothing leaves the Mac except what you share with the assistant itself. Like Shortcuts, this needs a team-signed build (the port name uses the app group, which carries the team ID).
+
+Claude Code:
+
+```sh
+claude mcp add disciplina -- ~/Applications/Disciplina.app/Contents/MacOS/disciplina-mcp
+```
+
+Claude Desktop: add this to `~/Library/Application Support/Claude/claude_desktop_config.json`, with the path to your copy of the app, and restart Claude:
+
+```json
+{ "mcpServers": { "disciplina": { "command": "/Users/you/Applications/Disciplina.app/Contents/MacOS/disciplina-mcp" } } }
+```
+
+For development, `disciplina-mcp --testing` talks to a copy launched with `--ui-testing` (in-memory store) instead of your real data.
+
 ## Development
 
 Open `Disciplina.xcodeproj` in Xcode 26 or newer with Swift 6.2 or newer. Select the **Disciplina** scheme and **My Mac**. The project uses ad-hoc signing by default and requires no paid Apple Developer membership for development builds. Signing settings live in `Config/Signing.xcconfig`; an optional, gitignored `Config/Signing.local.xcconfig` switches local builds to your team. KeyboardShortcuts 3.1.0 is the only application dependency; its exact resolution is committed in the Xcode workspace.

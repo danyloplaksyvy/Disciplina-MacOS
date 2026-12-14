@@ -1,7 +1,7 @@
 #!/bin/bash
 # Builds a Release Disciplina.app for everyday use on this Mac.
 # With Config/Signing.local.xcconfig present it is signed with your team, which Shortcuts
-# and Siri actions need; without it the build is ad-hoc and those actions cannot run.
+# and Siri actions and the MCP server need; without it the build is ad-hoc and those actions cannot run.
 set -euo pipefail
 cd "$(dirname "$0")/.."
 output="build/local"
@@ -15,3 +15,4 @@ app="$output/DerivedData/Build/Products/Release/Disciplina.app"
 codesign --verify --deep --strict "$app"
 team=$(codesign -dvv "$app" 2>&1 | sed -n 's/^TeamIdentifier=//p')
 echo "Built $app (team: ${team:-ad-hoc})"
+echo "MCP server for AI assistants: $app/Contents/MacOS/disciplina-mcp"

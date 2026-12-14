@@ -23,7 +23,8 @@ final class AppCoordinator: NSObject, NSApplicationDelegate {
     }
 
     func applicationWillFinishLaunching(_ notification: Notification) {
-        quietLaunch = Self.launchedAtLogin
+        // `--background`: started by the MCP server to answer an assistant, so no window.
+        quietLaunch = Self.launchedAtLogin || ProcessInfo.processInfo.arguments.contains("--background")
     }
     func applicationDidFinishLaunching(_ notification: Notification) {
         Self.startServices?()
