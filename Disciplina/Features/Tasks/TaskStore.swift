@@ -202,10 +202,10 @@ final class TaskStore {
         addTask(title: title, goalID: goalID, calendar: calendar) != nil
     }
     /// Creates a task planned for its creation day and returns its identifier once committed.
-    @discardableResult func addTask(title: String, goalID: UUID? = nil, calendar: Calendar = LocalDay.calendar()) -> UUID? {
+    @discardableResult func addTask(title: String, goalID: UUID? = nil, type: TaskType? = nil, calendar: Calendar = LocalDay.calendar()) -> UUID? {
         var id: UUID?
         let saved = mutate {
-            let created = try service.create(title: title, goalID: goalID, calendar: calendar)
+            let created = try service.create(title: title, goalID: goalID, type: type, calendar: calendar)
             id = created.id
             if LocalDay(created.createdAt, calendar: calendar) != today || groupingCalendar.timeZone != calendar.timeZone {
                 groupingDate = created.createdAt

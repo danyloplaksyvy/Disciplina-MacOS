@@ -74,15 +74,27 @@ struct AutomationTools {
                 tasks = tasks.filter { $0.title.localizedStandardContains(search) }
             }
             if let goalID = try args.optionalID("goal_id") { tasks = tasks.filter { $0.goalID == goalID } }
+            if let type = try args.choice("type", Automation.taskTypes) {
+                tasks = tasks.filter { $0.taskType == TaskType(rawValue: type) }
+            }
             let limit = min(max(try args.int("limit") ?? 50, 1), 200)
             return ["tasks": tasks.prefix(limit).map { task($0, store) }, "total": tasks.count]
         case "add_task":
             let goalID = try args.optionalID("goal_id")
             if let goalID { _ = try existingGoal(goalID, store) }
-            guard let id = store.addTask(title: try args.string("title"), goalID: goalID, calendar: calendar) else {
+            // "unclassified" has no TaskType, so it maps to nil.
+            let type = try args.choice("type", Automation.taskTypes).flatMap(TaskType.init(rawValue:))
+            guard let id = store.addTask(title: try args.string("title"), goalID: goalID, type: type, calendar: calendar) else {
                 throw failure(store, "Disciplina could not save the task.")
             }
             return ["task": task(try existingTask(id, store), store)]
+        case "set_task_type":
+            let item = try existingTask(try args.id("task_id"), store)
+            guard let type = try args.choice("type", Automation.taskTypes) else { throw AutomationError("“type” is required.") }
+            guard store.setType(taskID: item.id, type: TaskType(rawValue: type)) else {
+                throw failure(store, "Disciplina could not save the task.")
+            }
+            return ["task": task(try existingTask(item.id, store), store)]
         case "plan_task_for_today":
             let item = try existingTask(try args.id("task_id"), store)
             guard !item.isCompleted else { throw AutomationError("“\(item.title)” is completed. Reopen it to plan it.") }
@@ -120,6 +132,7 @@ struct AutomationTools {
         case .completed: "completed"
         }
         var result: [String: Any] = ["id": item.id.uuidString, "title": item.title, "status": status,
+                                     "type": item.taskType?.rawValue ?? "unclassified",
                                      "tracked_minutes": Int(store.total(item.id) / 60_000)]
         if let goalID = item.goalID, let goal = store.goals.first(where: { $0.id == goalID }) {
             result["goal_id"] = goalID.uuidString; result["goal"] = goal.title

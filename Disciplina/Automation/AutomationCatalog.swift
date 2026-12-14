@@ -22,6 +22,8 @@ enum Automation {
         var idempotent = false
     }
 
+    static let taskTypes = ["work", "leisure", "unclassified"]
+
     static var tools: [Tool] {
         [
             Tool(name: "get_overview", title: "Get Overview",
@@ -55,11 +57,12 @@ enum Automation {
                     "completed": boolean("True to complete, false to reopen. Default: true."),
                  ], required: ["milestone_id"]), idempotent: true),
             Tool(name: "list_tasks", title: "List Tasks",
-                 description: "Tasks with status, goal, planned date and tracked time. Unfinished tasks come first.",
+                 description: "Tasks with status, type (work or leisure), goal, planned date and tracked time. Unfinished tasks come first.",
                  input: object([
                     "filter": enumeration(["today", "unfinished", "completed", "all"], "Which tasks. Default: unfinished."),
                     "search": string("Only tasks whose title contains this text."),
                     "goal_id": string("Only tasks linked to this goal."),
+                    "type": enumeration(taskTypes, "Only tasks of this type."),
                     "limit": ["type": "integer", "minimum": 1, "maximum": 200, "description": "Most tasks to return. Default: 50."],
                  ]), readOnly: true, idempotent: true),
             Tool(name: "add_task", title: "Add Task",
@@ -67,7 +70,14 @@ enum Automation {
                  input: object([
                     "title": string("Task title, up to 200 characters."),
                     "goal_id": string("Optional goal to link the task to."),
+                    "type": enumeration(taskTypes, "Work or leisure, when the user says or it is clear. Default: unclassified."),
                  ], required: ["title"])),
+            Tool(name: "set_task_type", title: "Set Task Type",
+                 description: "Classifies a task as work or leisure, or clears its type. The Activity summary splits tracked time by type. For a repeating task, future occurrences get the type too.",
+                 input: object([
+                    "task_id": string("The task's id."),
+                    "type": enumeration(taskTypes, "The new type."),
+                 ], required: ["task_id", "type"]), idempotent: true),
             Tool(name: "plan_task_for_today", title: "Plan Task for Today",
                  description: "Moves an unfinished task into today's plan.",
                  input: object(["task_id": string("The task's id.")], required: ["task_id"]), idempotent: true),
@@ -90,7 +100,7 @@ enum Automation {
         Disciplina is the user's local task, goal and time tracker. Everything stays on this Mac.
         Call get_overview first: it returns today's plan, the running timer and active goals with ids. \
         Dates are YYYY-MM-DD in the user's time zone. Goals have a success criterion and ordered \
-        milestones; tasks can link to a goal and are planned for a day. Before creating several \
+        milestones; tasks can link to a goal, are planned for a day and can be work or leisure. Before creating several \
         goals or many tasks at once, show the user what you will add and ask.
         """
 

@@ -81,6 +81,28 @@ import Testing
         #expect((try call("list_tasks", ["filter": "today"])["tasks"] as? [Any])?.count == 5)
     }
 
+    @Test func taskTypes() throws {
+        func type(_ result: [String: Any]) -> String? { (result["task"] as? [String: Any])?["type"] as? String }
+        let chess = try call("add_task", ["title": "Chess", "type": "leisure"])
+        #expect(type(chess) == "leisure")
+        #expect(store.items.first?.taskType == .leisure)
+        let plain = try call("add_task", ["title": "Plain"])
+        #expect(type(plain) == "unclassified")
+        let id = try #require((plain["task"] as? [String: Any])?["id"] as? String)
+
+        #expect(type(try call("set_task_type", ["task_id": id, "type": "work"])) == "work")
+        #expect(type(try call("set_task_type", ["task_id": id, "type": "work"])) == "work")
+        let work = try #require(try call("list_tasks", ["type": "work"])["tasks"] as? [[String: Any]])
+        #expect(work.map { $0["title"] as? String } == ["Plain"])
+
+        #expect(type(try call("set_task_type", ["task_id": id, "type": "unclassified"])) == "unclassified")
+        #expect(try call("list_tasks", ["type": "unclassified"])["total"] as? Int == 1)
+
+        #expect(error("set_task_type", ["task_id": id]) == "“type” is required.")
+        #expect(error("add_task", ["title": "X", "type": "hobby"]) == "“type” must be one of: work, leisure, unclassified.")
+        #expect(store.items.count == 2)
+    }
+
     @Test func invalidArgumentsExplainThemselves() {
         #expect(error("create_goal", ["title": "Goal"]) == "“success_criterion” is required.")
         #expect(error("create_goal", ["title": "Goal", "success_criterion": "Done", "target_date": "2027-02-30"]) == "“target_date” is not a real date.")
