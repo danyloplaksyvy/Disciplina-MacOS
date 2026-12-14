@@ -23,11 +23,11 @@ final class TaskService {
 
     func fetchAll() throws -> [TodoItem] { try repository.fetchAll() }
 
-    @discardableResult func create(title: String, goalID: UUID? = nil, calendar: Calendar = LocalDay.calendar()) throws -> TodoItem {
+    @discardableResult func create(title: String, goalID: UUID? = nil, type: TaskType? = nil, calendar: Calendar = LocalDay.calendar()) throws -> TodoItem {
         let title = try Self.validatedTitle(title)
         let date = now()
         var state = try repository.snapshot()
-        let item = TodoItem(id: makeID(), title: title, createdAt: date, updatedAt: date, completedAt: nil, goalID: goalID)
+        let item = TodoItem(id: makeID(), title: title, createdAt: date, updatedAt: date, completedAt: nil, goalID: goalID, taskType: type)
         state.tasks.append(item)
         state.appendToPlan(id: item.id, day: LocalDay(date, calendar: calendar))
         try repository.commit(state)
