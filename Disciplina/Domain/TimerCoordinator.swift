@@ -21,6 +21,32 @@ final class TimeSource {
     }
 }
 
+/// Time removed from the end of a session that `pauseIdle` closed.
+struct IdleTrim: Equatable, Sendable {
+    let taskID: UUID
+    let trimmedMilliseconds: Int64
+    let before: WorkSession
+    let after: WorkSession
+}
+
+extension WorkSession {
+    /// Removes measured time from the end of the session, latest day first.
+    mutating func trimTrailing(milliseconds: Int64) {
+        let trim = min(max(0, milliseconds), accumulatedMilliseconds)
+        accumulatedMilliseconds -= trim
+        guard allocations != nil else { return }
+        var remaining = trim, emptied = Set<UUID>()
+        for index in allocations!.indices.reversed() where remaining > 0 {
+            let part = min(remaining, allocations![index].milliseconds)
+            guard part > 0 else { continue }
+            allocations![index].milliseconds -= part
+            remaining -= part
+            if allocations![index].milliseconds == 0 { emptied.insert(allocations![index].id) }
+        }
+        allocations!.removeAll { emptied.contains($0.id) }
+    }
+}
+
 @MainActor @Observable
 final class TimerCoordinator {
     private let repository: any TaskRepository
@@ -207,6 +233,45 @@ final class TimerCoordinator {
             if reason == .systemSleep || reason == .appQuit { freeze(error) }
             throw error
         }
+    }
+
+    /// Pauses because the person stopped using the Mac, ending the session at their last input.
+    /// Returns a receipt, possibly with nothing trimmed, so the time can be given back with `restoreIdle`.
+    @discardableResult func pauseIdle(lastInputAt: Date) throws -> IdleTrim? {
+        guard let running else { return nil }
+        let id = running.id
+        var receipt: IdleTrim?
+        try transition(reason: .idle) { state, now in
+            // An untrusted interval already ended as interrupted; there is nothing to trim.
+            guard let i = state.sessions.firstIndex(where: { $0.id == id }), state.sessions[i].endReason == .idle,
+                  let ended = state.sessions[i].endedAt else { return nil }
+            let before = state.sessions[i]
+            let idle = now.date.timeIntervalSince(lastInputAt) * 1000
+            guard idle.isFinite else { return nil }
+            let trim = min(max(0, Int64(idle.rounded(.down))), before.accumulatedMilliseconds)
+            if trim > 0 {
+                state.sessions[i].trimTrailing(milliseconds: trim)
+                let end = max(before.startedAt, ended.addingTimeInterval(-Double(trim) / 1000))
+                state.sessions[i].endedAt = end
+                state.sessions[i].lastCheckpointAt = end
+            }
+            receipt = IdleTrim(taskID: before.taskID, trimmedMilliseconds: trim, before: before, after: state.sessions[i])
+            return nil
+        }
+        return receipt
+    }
+
+    /// Gives back time removed by `pauseIdle`, unless the session changed since.
+    func restoreIdle(_ trim: IdleTrim) throws {
+        guard failure == nil else { throw DataError.timerUnavailable }
+        var state = try repository.snapshot()
+        guard let i = state.sessions.firstIndex(where: { $0.id == trim.after.id }),
+              let task = state.tasks.firstIndex(where: { $0.id == trim.taskID && $0.deletedAt == nil }) else { throw SessionEditError.missing }
+        guard state.sessions[i] == trim.after else { throw SessionEditError.changed }
+        state.sessions[i] = trim.before
+        state.tasks[task].updatedAt = sample().date
+        try state.validate()
+        try repository.commit(state)
     }
 
     func setStatus(id: UUID, status: TaskStatus) throws {

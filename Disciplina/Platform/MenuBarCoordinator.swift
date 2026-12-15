@@ -20,6 +20,8 @@ final class MenuBarCoordinator: NSObject, NSWindowDelegate {
     private var outsideMouse: Any?
     private let metrics = PopoverMetrics()
     private var store: TaskStore?
+    private var presence: PresenceMonitor?
+    private var symbol = "checkmark.circle"
     private var appearanceObserver: NSKeyValueObservation?
     private var isDark: Bool?
     init(dependencies: AppDependencies, openMain: @escaping () -> Void, openSettings: @escaping () -> Void) {
@@ -41,8 +43,9 @@ final class MenuBarCoordinator: NSObject, NSWindowDelegate {
         close()
         panel?.contentView = nil
         store = dependencies.store
+        presence = dependencies.presence
         if let store {
-            host(MenuBarTaskView(store: store, metrics: metrics,
+            host(MenuBarTaskView(store: store, presence: dependencies.presence, metrics: metrics,
                 openMain: { [weak self] in self?.close(); openMain() }, openSettings: { [weak self] in self?.close(); openSettings() }, close: { [weak self] in self?.close() }))
         } else {
             host(StartupFailureView(dependencies: dependencies).frame(width: 380))
@@ -72,6 +75,12 @@ final class MenuBarCoordinator: NSObject, NSWindowDelegate {
             return
         }
         let running = !store.unavailable ? store.timer.running : nil
+        let nudging = running == nil && !store.unavailable && presence?.nudge != nil
+        let wanted = nudging ? "clock.badge.exclamationmark" : "checkmark.circle"
+        if symbol != wanted {
+            symbol = wanted
+            button.image = NSImage(systemSymbolName: wanted, accessibilityDescription: nil)
+        }
         let title = running == nil ? store.menuBarStatus.text : DurationText.precise(store.timer.elapsedMilliseconds)
         let value = NSMutableAttributedString(string: running == nil ? title : "● \(title)", attributes: [
             .font: NSFont.monospacedDigitSystemFont(ofSize: NSFont.menuBarFont(ofSize: 0).pointSize, weight: .regular),
@@ -84,7 +93,7 @@ final class MenuBarCoordinator: NSObject, NSWindowDelegate {
         }
         if !button.attributedTitle.isEqual(to: value) { button.attributedTitle = value }
         let name = running.flatMap { session in store.items.first { $0.id == session.taskID }?.title }
-        let label = name.map { "Disciplina: Timing \($0)" } ?? store.menuBarStatus.accessibilityLabel
+        let label = name.map { "Disciplina: Timing \($0)" } ?? (nudging ? "Disciplina: No timer running" : store.menuBarStatus.accessibilityLabel)
         if button.accessibilityLabel() != label { button.setAccessibilityLabel(label) }
         let toolTip = name.map { "Timing \($0): \(title)" } ?? label
         if button.toolTip != toolTip { button.toolTip = toolTip }
@@ -126,6 +135,12 @@ final class MenuBarCoordinator: NSObject, NSWindowDelegate {
     private var buttonRect: NSRect? {
         guard let button = item.button, let window = button.window else { return nil }
         return window.convertToScreen(button.convert(button.bounds, to: nil))
+    }
+
+    /// Shows the popover if it is not already open.
+    func open() {
+        guard panel?.isVisible != true else { return }
+        toggle()
     }
 
     @objc private func toggle() {

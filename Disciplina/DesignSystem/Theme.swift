@@ -25,6 +25,7 @@ extension SessionEndReason {
         case .manuallyAdded: "Manually added"
         case .interrupted: "Interrupted"
         case .goalChanged: "Goal changed"
+        case .idle: "Paused when idle"
         }
     }
 }

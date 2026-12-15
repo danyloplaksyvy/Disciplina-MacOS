@@ -275,6 +275,12 @@ final class TaskStore {
     @discardableResult func pause(_ reason: SessionEndReason = .paused) -> Bool {
         mutate { try timer.pause(reason: reason) }
     }
+    /// Nil when nothing was running or the pause could not be saved.
+    func pauseIdle(lastInputAt: Date) -> IdleTrim? {
+        var trim: IdleTrim?
+        return mutate { trim = try timer.pauseIdle(lastInputAt: lastInputAt) } ? trim : nil
+    }
+    @discardableResult func restoreIdle(_ trim: IdleTrim) -> Bool { mutate { try timer.restoreIdle(trim) } }
     @discardableResult func setStatus(_ id: UUID, _ status: TaskStatus) -> Bool { mutate { try timer.setStatus(id: id, status: status) } }
     @discardableResult func restore(_ id: UUID, undo: Bool = false) -> Bool {
         var independent = false

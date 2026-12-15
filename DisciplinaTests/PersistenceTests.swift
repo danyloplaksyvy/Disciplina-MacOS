@@ -404,6 +404,34 @@ struct PersistenceTests {
         #expect(store.sessions.first { $0.goalIDAtStart == newGoal }?.allocations?.first?.provenance == .corrected)
     }
 
+    @Test func idlePausedSessionsPersistAndBackUp() throws {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let location = try StoreLocation(root: root)
+        let taskID: UUID
+        do {
+            let persistence = try location.open()
+            let repo = SwiftDataTaskRepository(context: persistence.container.mainContext)
+            let clock = FakeTime()
+            let timer = TimerCoordinator(repository: repo, sample: clock.sample)
+            let store = TaskStore(service: TaskService(repository: repo, now: { clock.date }), timer: timer)
+            #expect(store.create(title: "Focus"))
+            taskID = try #require(store.items.first?.id)
+            #expect(store.start(taskID)); clock.advance(400)
+            let trim = try #require(store.pauseIdle(lastInputAt: clock.date.addingTimeInterval(-300)))
+            #expect(trim.trimmedMilliseconds == 300_000)
+        }
+        let reopened = try location.open()
+        let repo = SwiftDataTaskRepository(context: reopened.container.mainContext)
+        let state = try repo.snapshot()
+        try state.validate()
+        #expect(state.sessions.first?.endReason == .idle)
+        #expect(state.sessions.first?.accumulatedMilliseconds == 100_000)
+        let restored = try BackupDocument.decode(BackupDocument(snapshot: state).encode()).validatedSnapshot()
+        #expect(restored.sessions.first?.endReason == .idle)
+        #expect(restored.sessions.first?.taskID == taskID)
+    }
+
     @Test func movedDatesAndOrderPersistAcrossStoreReopen() throws {
         let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
         defer { try? FileManager.default.removeItem(at: root) }
