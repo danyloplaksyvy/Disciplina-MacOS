@@ -37,13 +37,25 @@ final class ScrollBenchmark: NSObject {
     private func prepare() {
         Task { @MainActor in
             try? await Task.sleep(for: .seconds(3))
-            if target == "goal" {
-                NotificationCenter.default.post(name: .benchmarkOpenGoal, object: nil)
-                try? await Task.sleep(for: .seconds(2))
+            @MainActor func current() -> NSScrollView? {
+                guard let window = NSApp.windows.first(where: { $0.isVisible && $0 is TaskWindow }),
+                      let content = window.contentView else { return nil }
+                return Self.largestScrollView(in: content)
             }
-            guard let window = NSApp.windows.first(where: { $0.isVisible && $0 is TaskWindow }),
-                  let content = window.contentView,
-                  let scrollView = Self.largestScrollView(in: content) else {
+            // For the goal page, the task list still on screen before navigation is not the target.
+            weak var previous: NSScrollView?
+            if target == "goal" {
+                previous = current()
+                NotificationCenter.default.post(name: .benchmarkOpenGoal, object: nil)
+            }
+            // A slow CI runner can take several seconds to lay out the goal page, so wait for the
+            // list to appear instead of guessing how long that takes.
+            var found: NSScrollView?
+            for _ in 0..<60 {
+                if let scrollView = current(), scrollView !== previous { found = scrollView; break }
+                try? await Task.sleep(for: .milliseconds(500))
+            }
+            guard let scrollView = found else {
                 Self.report("error=no-scroll-view"); return
             }
             self.scrollView = scrollView
