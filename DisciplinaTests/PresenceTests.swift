@@ -45,6 +45,13 @@ import Testing
         #expect(policy.observe(sample(3, idle: 0.2)) == [.returnedFromIdle])
     }
 
+    @Test func returnRightAfterWakeIsNoticed() {
+        var policy = PresencePolicy(settings: PresenceSettings(idlePauseMinutes: 5), unit: 1)
+        _ = policy.observe(sample(0, idle: 5, running: task))
+        policy.reset()
+        #expect(policy.observe(sample(100, idle: 0.5)) == [.returnedFromIdle])
+    }
+
     @Test func noIdlePauseInExcludedAppsOrWhenOff() {
         var excluded = PresencePolicy(settings: PresenceSettings(excludedBundleIDs: ["org.videolan.vlc"]))
         #expect(run(&excluded, from: 0, to: 900, idle: { $0 }, app: "org.videolan.vlc", running: task).isEmpty)

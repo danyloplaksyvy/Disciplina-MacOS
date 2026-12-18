@@ -147,7 +147,6 @@ struct PresencePolicy: Equatable, Sendable {
         activeSeconds = 0
         appStreak = nil
         last = nil
-        lastIdle = nil
     }
 
     private mutating func remember(app bundleID: String?, task taskID: UUID, step: TimeInterval) {

@@ -432,6 +432,26 @@ struct PersistenceTests {
         #expect(restored.sessions.first?.taskID == taskID)
     }
 
+    @Test func keepIdleTimeWorksAgainstTheRealStore() throws {
+        let persistence = try PersistenceController(inMemory: true)
+        let repo = SwiftDataTaskRepository(context: persistence.container.mainContext)
+        var utc = Calendar(identifier: .gregorian); utc.timeZone = TimeZone(identifier: "UTC")!
+        let clock = FakeTime()
+        clock.date = Date(timeIntervalSince1970: 86_400 * 20 - 30)
+        let timer = TimerCoordinator(repository: repo, sample: clock.sample, calendar: { utc })
+        let store = TaskStore(service: TaskService(repository: repo, now: { clock.date }), timer: timer)
+        #expect(store.create(title: "Across midnight"))
+        let taskID = try #require(store.items.first?.id)
+        #expect(store.start(taskID))
+        // Checkpoints on both sides of midnight give the session two daily allocations.
+        for _ in 0..<12 { clock.advance(5); timer.tick() }
+        let trim = try #require(store.pauseIdle(lastInputAt: clock.date.addingTimeInterval(-10)))
+        #expect(trim.before.allocations?.count == 2)
+        #expect(store.restoreIdle(trim))
+        let session = try #require(try repo.snapshot().sessions.first)
+        #expect(session.accumulatedMilliseconds == 60_000)
+    }
+
     @Test func movedDatesAndOrderPersistAcrossStoreReopen() throws {
         let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
         defer { try? FileManager.default.removeItem(at: root) }

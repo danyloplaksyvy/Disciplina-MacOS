@@ -95,6 +95,24 @@ import Testing
         #expect(monitor.nudge?.taskID == task)
     }
 
+    @Test func sleepIsNotTreatedAsTimeAway() throws {
+        let (repo, clock, store, monitor, input, task) = try fixture()
+        monitor.update(PresenceSettings(idlePauseMinutes: 5, nudgeEnabled: false))
+        #expect(store.start(task))
+        run(60, clock, store, monitor, input) { _ in 0 }
+        // The lid closes; the timer's awake clock skips the night, but the input reading may not.
+        clock.date += 8 * 3600; clock.continuous += 8 * 3600
+        monitor.wake()
+        input.idle = 8 * 3600
+        monitor.sample()
+        #expect(store.timer.running != nil)
+        // Nobody touches the Mac after waking: only the time since wake is trimmed.
+        run(5, clock, store, monitor, input) { 8 * 3600 + Double($0) }
+        let trim = try #require(monitor.idle)
+        #expect(trim.trimmedMilliseconds == 5000)
+        #expect(repo.sessions[0].accumulatedMilliseconds == 60_000)
+    }
+
     @Test func notNowWaitsBeforeRemindingAgain() throws {
         let (_, clock, store, monitor, input, _) = try fixture()
         monitor.update(PresenceSettings(idlePauseEnabled: false, nudgeMinutes: 5))

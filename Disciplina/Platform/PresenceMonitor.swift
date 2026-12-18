@@ -40,6 +40,9 @@ final class PresenceMonitor {
     let unitName: String
     @ObservationIgnored private var loop: Task<Void, Never>?
     @ObservationIgnored private var wakeObserver: NSObjectProtocol?
+    /// When the Mac last woke. Idle time is counted from here at most, so a night of sleep
+    /// with the timer running never trims the work done before it.
+    @ObservationIgnored private var wokeAt: Date?
     @ObservationIgnored var openPopover: (() -> Void)?
 
     init(store: TaskStore, notifications: NotificationService, defaults: UserDefaults = .standard,
@@ -71,7 +74,7 @@ final class PresenceMonitor {
         notifications.onAction = { [weak self] kind, action in self?.notificationAction(kind, action) }
         wakeObserver = NSWorkspace.shared.notificationCenter.addObserver(forName: NSWorkspace.didWakeNotification,
             object: nil, queue: .main) { [weak self] _ in
-            MainActor.assumeIsolated { self?.policy.reset() }
+            MainActor.assumeIsolated { self?.wake() }
         }
         loop = Task { @MainActor [weak self] in
             while !Task.isCancelled {
@@ -90,6 +93,11 @@ final class PresenceMonitor {
         clearIdle()
     }
 
+    func wake() {
+        wokeAt = now()
+        policy.reset()
+    }
+
     func update(_ value: PresenceSettings) {
         let value = value.normalized
         guard value != settings else { return }
@@ -106,7 +114,10 @@ final class PresenceMonitor {
         let running = store.timer.runningTaskID
         if running != nil, idle != nil { clearIdle() }
         let memory = policy.memory
-        let events = policy.observe(PresenceSample(date: now(), idleSeconds: idleSeconds(),
+        let date = now()
+        var idle = idleSeconds()
+        if let wokeAt { idle = min(idle, max(0, date.timeIntervalSince(wokeAt))) }
+        let events = policy.observe(PresenceSample(date: date, idleSeconds: idle,
                                                    frontmostBundleID: frontmost(), runningTaskID: running))
         for event in events { handle(event, store: store) }
         if policy.memory != memory {

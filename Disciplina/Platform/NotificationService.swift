@@ -16,6 +16,10 @@ final class NotificationService: NSObject, UNUserNotificationCenterDelegate {
         guard !configured else { return }
         configured = true
         center.delegate = self
+        // A reminder or idle notice from before a quit has nothing left to act on.
+        let identifiers = [Kind.nudge.rawValue, Kind.idle.rawValue]
+        center.removeDeliveredNotifications(withIdentifiers: identifiers)
+        center.removePendingNotificationRequests(withIdentifiers: identifiers)
         center.setNotificationCategories([
             UNNotificationCategory(identifier: Kind.nudge.rawValue, actions: [
                 UNNotificationAction(identifier: Action.start.rawValue, title: "Start Timer"),
