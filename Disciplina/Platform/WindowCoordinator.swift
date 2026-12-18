@@ -23,6 +23,7 @@ final class AppCoordinator: NSObject, NSApplicationDelegate {
     }
 
     func applicationWillFinishLaunching(_ notification: Notification) {
+        if Self.handOffToRunningInstance() { exit(EXIT_SUCCESS) }
         // `--background`: started by the MCP server to answer an assistant, so no window.
         quietLaunch = Self.launchedAtLogin || ProcessInfo.processInfo.arguments.contains("--background")
     }
@@ -34,6 +35,18 @@ final class AppCoordinator: NSObject, NSApplicationDelegate {
         SearchBenchmark.startIfRequested()
         SearchBenchmark.applyInitialSearchIfRequested()
         #endif
+    }
+
+    /// macOS may start another copy of Disciplina, for example when a notification is clicked and
+    /// several builds share the app's identifier. Two copies must never open the store together,
+    /// so a second copy brings the running one forward and quits.
+    private static func handOffToRunningInstance() -> Bool {
+        guard !AppDependencies.isTestEnvironment, let identifier = Bundle.main.bundleIdentifier else { return false }
+        let own = ProcessInfo.processInfo.processIdentifier
+        guard let running = NSRunningApplication.runningApplications(withBundleIdentifier: identifier)
+            .first(where: { $0.processIdentifier != own && !$0.isTerminated }) else { return false }
+        running.activate()
+        return true
     }
 
     func applicationShouldTerminateAfterLastWindowClosed(_ sender: NSApplication) -> Bool { false }

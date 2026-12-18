@@ -245,7 +245,11 @@ final class DisciplinaUITests: XCTestCase {
         // Yesterday now has a planned list holding the task, above its To Do group.
         let planned = list.staticTexts["Planned · 1"]
         XCTAssertTrue(planned.waitForExistence(timeout: 5))
-        XCTAssertGreaterThan(source.frame.minY, list.buttons["Collapse Yesterday"].frame.minY)
+        // On a small screen the list is scrolled and the day header stays pinned at the top while
+        // rows slide under it, so bring the header and both rows into view before comparing.
+        let header = list.buttons["Collapse Yesterday"]
+        reveal(upper: header, lower: target, in: list)
+        XCTAssertGreaterThan(source.frame.minY, header.frame.minY)
         XCTAssertLessThan(source.frame.minY, target.frame.minY)
         // Undo puts it back.
         app.typeKey("z", modifierFlags: .command)

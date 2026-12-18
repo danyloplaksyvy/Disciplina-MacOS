@@ -1,7 +1,7 @@
 import Foundation
 
 enum SessionEndReason: String, Codable, Sendable {
-    case paused, switchedTask, completed, movedToTodo, deleted, systemSleep, appQuit, interrupted, manuallyAdded, goalChanged
+    case paused, switchedTask, completed, movedToTodo, deleted, systemSleep, appQuit, interrupted, manuallyAdded, goalChanged, idle
 }
 
 enum SessionOrigin: String, Codable, Sendable { case timer, manual }
