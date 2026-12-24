@@ -62,11 +62,6 @@ struct ActivityView: View {
             .onChange(of: isVisible, initial: true) { _, visible in
                 if visible && !hasOpened { selection = LocalDay(Date(), calendar: calendar); hasOpened = true }
             }
-            .onChange(of: presence?.untracked.showRequests ?? 0, initial: true) { _, requests in
-                guard requests > 0 else { return }
-                taskID = nil; goalID = nil; weekly = false
-                selection = LocalDay(Date(), calendar: calendar); hasOpened = true
-            }
     }
     private func movePeriod(_ amount: Int) {
         if let date = calendar.date(byAdding: weekly ? .weekOfYear : .month, value: amount, to: selectedDate) { selection = LocalDay(date, calendar: calendar) }
@@ -126,7 +121,7 @@ struct ActivityView: View {
     private var detail: some View {
         VStack(alignment: .leading, spacing: 12) {
             if !weekly { Text(selection.formatted).font(.title3.bold()) }
-            if !weekly, let presence { UntrackedTimeView(presence: presence, store: store, day: selection) }
+            if !weekly, let presence { TrialDecisionsView(presence: presence, store: store, day: selection) }
             if store.unavailable { Text("Activity totals are unavailable until recovery succeeds.") }
             else {
                 let byType = ActivitySummary.byTaskType(entries, types: store.activityTypes)

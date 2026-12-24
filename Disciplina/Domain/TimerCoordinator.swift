@@ -436,7 +436,8 @@ final class TimerCoordinator {
         }
     }
 
-    /// Records untracked time the person assigned to a task, with its real start and end.
+    /// Records time found by the app rather than the timer, with its real start and end. 1.5.0 used it for untracked
+    /// time; nothing in the app calls it now, but such sessions exist and tests need to create them.
     func addDetected(taskID: UUID, start: Date, end: Date, milliseconds: Int64) throws {
         guard milliseconds > 0, start.timeIntervalSince1970.isFinite, end > start,
               Double(milliseconds) <= end.timeIntervalSince(start) * 1000 + 1 else { throw SessionEditError.invalidDuration }

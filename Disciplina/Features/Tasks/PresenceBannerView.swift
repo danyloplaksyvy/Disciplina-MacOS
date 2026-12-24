@@ -53,30 +53,9 @@ struct PresenceBannerView: View {
     }
 }
 
-/// Popover line with today's untracked total; opens the list in Activity.
-struct UntrackedTodayButton: View {
-    let presence: PresenceMonitor
-    let store: TaskStore
-    let openMain: () -> Void
-
-    var body: some View {
-        let total = presence.untrackedBlocks(on: store.today).reduce(Int64(0)) { $0 + $1.milliseconds }
-        if total > 0 {
-            Button { presence.untracked.requestShow(); openMain() } label: {
-                HStack {
-                    Label("\(total < 60_000 ? "<1m" : DurationText.concise(total)) untracked today", systemImage: "clock.arrow.circlepath")
-                    Spacer()
-                    Image(systemName: "chevron.right").font(.caption)
-                }.contentShape(Rectangle())
-            }.buttonStyle(.plain).foregroundStyle(.secondary).accessibilityIdentifier("untracked-today")
-        }
-    }
-}
-
-/// Settings for idle auto-pause, reminders and excluded apps.
+/// Settings for idle auto-pause, reminders, the activity trial and excluded apps.
 struct PresenceSettingsSection: View {
     let presence: PresenceMonitor
-    @State private var confirmingDelete = false
 
     private func binding<Value>(_ keyPath: WritableKeyPath<PresenceSettings, Value>) -> Binding<Value> {
         Binding(get: { presence.settings[keyPath: keyPath] },
@@ -106,17 +85,7 @@ struct PresenceSettingsSection: View {
                 Stepper("After \(presence.settings.nudgeMinutes) \(presence.unitName) of activity",
                         value: binding(\.nudgeMinutes), in: PresenceSettings.nudgeRange, step: 5)
             }
-            Toggle("Log apps used without a timer", isOn: binding(\.recordUntracked))
-                .accessibilityIdentifier("untracked-toggle")
-            Text("Review the log in Activity and assign the time to tasks. It holds app names and times only, never window titles, websites or typing. It stays on this Mac and out of backups.")
-                .font(.caption)
-            Stepper("Keep the log for \(presence.settings.retentionDays) \(presence.settings.retentionDays == 1 ? "day" : "days")",
-                    value: binding(\.retentionDays), in: PresenceSettings.retentionRange)
-            Button("Delete Log…", role: .destructive) { confirmingDelete = true }
-                .disabled(presence.untracked.log.spans.isEmpty)
-                .confirmationDialog("Delete the log of untracked time?", isPresented: $confirmingDelete) {
-                    Button("Delete Log", role: .destructive) { presence.untracked.deleteLog() }
-                } message: { Text("Time you already assigned to tasks is kept. This cannot be undone.") }
+            TrialSettingsView(presence: presence)
             LabeledContent("Excluded apps") {
                 Menu("Add App") {
                     ForEach(candidates, id: \.processIdentifier) { app in
@@ -140,7 +109,7 @@ struct PresenceSettingsSection: View {
                     }.accessibilityLabel("Remove \(Self.name(for: id))")
                 }
             }
-            Text("In excluded apps, such as a video player or a game, Disciplina won’t remind you, pause the timer or log untracked time. It only checks whether you’re using the keyboard or mouse and which app is in front. Nothing leaves this Mac.")
+            Text("In excluded apps, such as a video player or a game, Disciplina won’t remind you, pause the timer or guess. Apart from the trial above, it only checks whether you’re using the keyboard or mouse and which app is in front. Nothing leaves this Mac.")
                 .font(.caption)
         }
     }
