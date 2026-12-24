@@ -490,7 +490,7 @@ struct PersistenceTests {
             let repo = SwiftDataTaskRepository(context: persistence.container.mainContext)
             let store = TaskStore(service: TaskService(repository: repo))
             #expect(store.create(title: "Focus"))
-            try store.timer.addDetected(taskID: try #require(store.items.first?.id), start: start, end: start + 1800, milliseconds: 1_500_000)
+            try store.timer.addDetected(taskID: try #require(store.items.first?.id), stretches: [.init(start: start, end: start + 1800, milliseconds: 1_500_000)])
             store.reload()
             saved = store.sessions
         }

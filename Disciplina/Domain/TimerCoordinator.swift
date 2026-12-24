@@ -453,19 +453,39 @@ final class TimerCoordinator {
         }
     }
 
-    /// Records time found by the app rather than the timer, with its real start and end. 1.5.0 used it for untracked
-    /// time; nothing in the app calls it now, but such sessions exist and tests need to create them.
-    func addDetected(taskID: UUID, start: Date, end: Date, milliseconds: Int64) throws {
-        guard milliseconds > 0, start.timeIntervalSince1970.isFinite, end > start,
-              Double(milliseconds) <= end.timeIntervalSince(start) * 1000 + 1 else { throw SessionEditError.invalidDuration }
-        try changeSessions(taskID: taskID) { state, _ in
-            var session = WorkSession(id: makeID(), taskID: taskID, startedAt: start, endedAt: end,
-                accumulatedMilliseconds: milliseconds, lastCheckpointAt: end, endReason: .detected, origin: .detected,
-                goalIDAtStart: state.tasks.first { $0.id == taskID }?.goalID, allocations: [])
-            try session.allocate(milliseconds: milliseconds, from: start, calendar: calendar(), makeID: makeID)
-            for index in session.allocations!.indices { session.allocations![index].provenance = .detected }
-            state.sessions.append(session)
+    /// Records time found by the app rather than the timer, with its real start and end. All of it is saved, or nothing.
+    /// Time that another session already covers is refused.
+    @discardableResult func addDetected(taskID: UUID, stretches: [DetectedStretch]) throws -> [UUID] {
+        guard !stretches.isEmpty else { return [] }
+        for part in stretches {
+            guard part.milliseconds > 0, part.start.timeIntervalSince1970.isFinite, part.end > part.start,
+                  Double(part.milliseconds) <= part.end.timeIntervalSince(part.start) * 1000 + 1 else { throw SessionEditError.invalidDuration }
         }
+        var ids: [UUID] = []
+        try changeSessions(taskID: taskID) { state, now in
+            for part in stretches {
+                // Half a second of slack: dates lose precision when stored.
+                guard !state.sessions.contains(where: { $0.origin != .manual && $0.startedAt < part.end - 0.5 && ($0.endedAt ?? now) > part.start + 0.5 }) else { throw SessionEditError.invalidDuration }
+                var session = WorkSession(id: makeID(), taskID: taskID, startedAt: part.start, endedAt: part.end,
+                    accumulatedMilliseconds: part.milliseconds, lastCheckpointAt: part.end, endReason: .detected, origin: .detected,
+                    goalIDAtStart: state.tasks.first { $0.id == taskID }?.goalID, allocations: [])
+                try session.allocate(milliseconds: part.milliseconds, from: part.start, calendar: calendar(), makeID: makeID)
+                for index in session.allocations!.indices { session.allocations![index].provenance = .detected }
+                state.sessions.append(session)
+                ids.append(session.id)
+            }
+        }
+        return ids
+    }
+
+    /// Takes back detected time. Sessions that are gone already are fine.
+    func removeDetected(_ ids: [UUID]) throws {
+        guard failure == nil else { throw DataError.timerUnavailable }
+        var state = try repository.snapshot()
+        let before = state.sessions.count
+        state.sessions.removeAll { $0.origin == .detected && ids.contains($0.id) }
+        guard state.sessions.count != before else { return }
+        try state.validate(); try repository.commit(state)
     }
 
     func sessionForEditing(taskID: UUID, sessionID: UUID) throws -> SessionEditingSnapshot {

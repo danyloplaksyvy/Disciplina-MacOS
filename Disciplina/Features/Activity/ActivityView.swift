@@ -127,7 +127,7 @@ struct ActivityView: View {
     private var detail: some View {
         VStack(alignment: .leading, spacing: 12) {
             if !weekly { Text(selection.formatted).font(.title3.bold()) }
-            if !weekly { TrialDecisionsView(presence: presence, store: store, day: selection) }
+            if !weekly { DayReviewView(presence: presence, store: store, day: selection) }
             if store.unavailable { Text("Activity totals are unavailable until recovery succeeds.") }
             else {
                 let byType = ActivitySummary.byTaskType(entries, types: store.activityTypes)

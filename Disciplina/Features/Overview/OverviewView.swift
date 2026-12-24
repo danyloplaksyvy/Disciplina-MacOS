@@ -4,6 +4,7 @@ import SwiftUI
 struct OverviewView: View {
     let store: TaskStore
     let advice: AdviceMonitor
+    let trial: ActivityTrial
     let route: MainRoute
     let isVisible: Bool
 
@@ -40,10 +41,15 @@ struct OverviewView: View {
     private func today(_ data: ProgressData) -> some View {
         let day = data.today, left = store.dailyPlan.today.count, done = store.dailyPlan.completed.count
         let saved = data.entries(on: [day]).milliseconds
+        let unreviewed = trial.review(of: day).seconds
         return card("Today") {
             LiveText { [store] in DurationText.concise(saved + (store.timer.pendingActivity[day] ?? 0)) }.font(.title.monospacedDigit())
             Text(left + done == 0 ? "Nothing planned" : "\(done) of \(GoalPace.counted(left + done, "planned task")) done")
                 .foregroundStyle(.secondary).accessibilityIdentifier("overview-today")
+            if unreviewed >= 60 {
+                Button("\(DurationText.concise(Int64(unreviewed * 1000))) to review") { route.openDailyReview() }.buttonStyle(.link).foregroundStyle(Theme.accent)
+                    .accessibilityIdentifier("overview-daily-review")
+            }
             Button("Open Tasks") { route.destination = .tasks }.buttonStyle(.link).foregroundStyle(Theme.accent)
         }
     }
@@ -144,7 +150,8 @@ struct OverviewView: View {
                     Spacer(minLength: 12)
                     if pace.count > 0 { Text("\(pace.completed.formatted()) of \(pace.count.formatted())").font(.callout.monospacedDigit()).foregroundStyle(.secondary) }
                 }
-                if pace.count > 0 { ProgressView(value: Double(min(pace.completed, pace.count)), total: Double(pace.count)) }
+                // Otherwise its role replaces the row's, and VoiceOver does not say that the row is a button.
+                if pace.count > 0 { ProgressView(value: Double(min(pace.completed, pace.count)), total: Double(pace.count)).accessibilityHidden(true) }
                 Label(pace.summary, systemImage: pace.needsAttention ? "exclamationmark.circle" : [.onPace, .finished, .reached].contains(pace.state) ? "checkmark.circle" : "circle.dashed")
                     .font(.callout).foregroundStyle(pace.needsAttention ? Theme.accent : .primary)
                 Text([pace.weekText.isEmpty ? pace.measure?.text : pace.weekText, pace.nextMilestone.map { "Next: \($0)" }].compactMap { $0 }.joined(separator: " · "))

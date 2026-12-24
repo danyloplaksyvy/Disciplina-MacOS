@@ -22,7 +22,8 @@ enum JudgeStatus: Equatable, Sendable {
 /// two ways. Picking the closest task and then checking it finds the most matches, but accepts too much. Choosing
 /// between all tasks, leisure and other work misses matches, but rarely takes leisure for work. The first gives
 /// the answer; only when every differently ordered run of the second agrees does it count as sure.
-/// The wording is measured by `ActivityJudgeAccuracyTests`. Small changes to it can cost a lot of accuracy.
+/// Each task is listed with its goal, because short titles say little. Naming earlier answers for similar windows
+/// was tried and made it worse. The wording is measured by `ActivityJudgeAccuracyTests`. Small changes to it can cost a lot of accuracy.
 @available(macOS 26, *)
 actor ActivityJudge {
     static let shared = ActivityJudge()
@@ -47,8 +48,9 @@ actor ActivityJudge {
 
     private func decide(_ prompt: String, candidates: [ActivityCandidate]) async throws -> ActivityDecision {
         let titles = candidates.map(\.title)
-        let answer = try await bestGuess(prompt, titles)
-        let sure = await isUnanimous(answer, prompt, titles)
+        let goals = Dictionary(candidates.compactMap { task in task.goal.map { (task.title, String($0.prefix(80))) } }, uniquingKeysWith: { first, _ in first })
+        let answer = try await bestGuess(prompt, titles, goals)
+        let sure = await isUnanimous(answer, prompt, titles, goals)
         if let candidate = candidates.first(where: { $0.title == answer }) {
             return ActivityDecision(choice: ActivityChoice(kind: .task, taskID: candidate.id, title: candidate.title), sure: sure)
         }
@@ -58,36 +60,37 @@ actor ActivityJudge {
 
     // MARK: The answer: pick the closest task, then check it
 
-    private func bestGuess(_ prompt: String, _ titles: [String]) async throws -> String {
+    private func bestGuess(_ prompt: String, _ titles: [String], _ goals: [String: String]) async throws -> String {
         let isLeisure = try await choose("""
         You sort computer activity. Leisure is entertainment, hobbies, games, shopping for fun and chats with family or friends. \
         Useful is work, study, paperwork, money, health, housing or official matters. Judge the content, not the app.
         """, prompt, think: "doing", from: [Self.leisure, Self.useful]) == Self.leisure
         guard !titles.isEmpty else { return isLeisure ? Self.leisure : Self.other }
 
-        let first = try await closest(prompt, titles), second = try await closest(prompt, Self.turned(titles).reversed())
-        let firstFits = await isStep(prompt, of: first)
+        let first = try await closest(prompt, titles, goals), second = try await closest(prompt, Self.turned(titles).reversed(), goals)
+        let firstFits = await isStep(prompt, of: first, goal: goals[first])
         if first == second {
             if firstFits { return first }
         } else if !isLeisure {
             if firstFits { return first }
-            if await isStep(prompt, of: second) { return second }
+            if await isStep(prompt, of: second, goal: goals[second]) { return second }
         }
         return isLeisure ? Self.leisure : Self.other
     }
 
-    private func closest(_ prompt: String, _ titles: [String]) async throws -> String {
+    private func closest(_ prompt: String, _ titles: [String], _ goals: [String: String]) async throws -> String {
         try await choose("""
         You match computer activity to a to-do list:
-        \(Self.list(titles))
+        \(Self.list(titles, goals))
         First say in a few words what the person is doing and why. Then choose the one task it most likely helps with.
         """, prompt, think: "doing", from: titles)
     }
 
     /// A refused question is no confirmation, but does not stop the decision.
-    private func isStep(_ prompt: String, of title: String) async -> Bool {
+    private func isStep(_ prompt: String, of title: String, goal: String?) async -> Bool {
+        let toward = goal.map { ", which is for their goal: \($0)" } ?? ""
         let answer = try? await choose("""
-        Someone has this task on their to-do list: \(title). You check whether what they are doing on the computer is a step of \
+        Someone has this task on their to-do list: \(title)\(toward). You check whether what they are doing on the computer is a step of \
         that task. Research, messages, files, purchases and practice for the task count. A shared word or a shared app is not enough.
         """, prompt + " Is this a step of the task \"\(title)\"?", think: "reason",
         from: [Self.step, "Only loosely similar", "Something else"])
@@ -96,13 +99,13 @@ actor ActivityJudge {
 
     // MARK: Confidence: choose between everything at once, in three orders
 
-    private func isUnanimous(_ answer: String, _ prompt: String, _ titles: [String]) async -> Bool {
+    private func isUnanimous(_ answer: String, _ prompt: String, _ titles: [String], _ goals: [String: String]) async -> Bool {
         let orders = [(titles, false), (Array(titles.reversed()), true), (Self.turned(titles), false)]
         for (order, othersFirst) in orders {
             let answers = othersFirst ? [Self.other, Self.leisure] + order : order + [Self.leisure, Self.other]
             let choice = try? await choose("""
             You sort computer activity for a time tracker. The user's tasks:
-            \(Self.list(order))
+            \(Self.list(order, goals))
             First say in a few words what the person is doing. Judge the content, not the app: any app can be used for work or leisure.
             Then choose:
             - a task, only if the content is about that task's subject. Sharing one word or the app with it is not enough.
@@ -122,7 +125,9 @@ actor ActivityJudge {
         return Array(titles[half...] + titles[..<half])
     }
 
-    private static func list(_ titles: [String]) -> String { titles.map { "- \($0)" }.joined(separator: "\n") }
+    private static func list(_ titles: [String], _ goals: [String: String]) -> String {
+        titles.map { title in "- \(title)" + (goals[title].map { " (for the goal: \($0))" } ?? "") }.joined(separator: "\n")
+    }
 
     private func newTitle(_ prompt: String) async throws -> String {
         let content = try await ask("You name tasks for a to-do list. Write a short, specific title that starts with a verb, at most six words, without quotes.",

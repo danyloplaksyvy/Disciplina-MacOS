@@ -177,6 +177,7 @@ final class AppDependencies {
                 }
                 let log = TrialLog(entries: [
                     entry(40, "com.apple.Safari", "Kotlin coroutines explained - YouTube", ActivityChoice(kind: .task, taskID: task?.id, title: task?.title), sure: true),
+                    entry(54, "com.apple.dt.Xcode", "Lesson 4 - Coroutines.kt", ActivityChoice(kind: .task, taskID: task?.id, title: task?.title), sure: true),
                     entry(30, "com.apple.Safari", "Funny cats compilation - YouTube", .leisure, sure: true),
                     entry(20, "com.apple.mail", "Lease renewal", ActivityChoice(kind: .newTask, title: "Renew the apartment lease"), sure: false)])
                 try JSONEncoder().encode(log).write(to: location.root.appendingPathComponent(ActivityTrial.fileName))

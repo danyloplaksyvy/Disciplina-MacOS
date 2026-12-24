@@ -188,38 +188,52 @@ final class DisciplinaUITests: XCTestCase {
 
     // MARK: Drag and drop (seeded long list)
 
-    func testTrialDecisionsAreReviewed() {
+    func testDailyReviewSavesTimeAndLearns() {
         app.terminate()
-        app.launchArguments = ["--ui-testing", "--seed-drag-demo", "--seed-trial"]
+        app.launchArguments = ["--ui-testing", "--seed-drag-demo", "--seed-trial", "--open-default-page"]
         app.launch()
-        let activity = app.buttons["navigate-activity"]
-        XCTAssertTrue(activity.waitForExistence(timeout: 15))
-        activity.click()
-        let right = app.buttons.matching(identifier: "trial-right"), wrong = app.buttons.matching(identifier: "trial-wrong")
-        XCTAssertTrue(right.firstMatch.waitForExistence(timeout: 10))
-        XCTAssertEqual(right.count, 3)
-        XCTAssertFalse(app.descendants(matching: .any)["untracked-section"].exists)
-        let before = XCTAttachment(screenshot: app.windows.firstMatch.screenshot())
-        before.name = "trial-before"; before.lifetime = .keepAlways; add(before)
+        let link = app.links["overview-daily-review"].firstMatch
+        XCTAssertTrue(link.waitForExistence(timeout: 15))
+        link.click()
+        let confirm = app.buttons.matching(identifier: "review-confirm"), change = app.buttons.matching(identifier: "review-change")
+        XCTAssertTrue(confirm.firstMatch.waitForExistence(timeout: 10))
+        // Two windows of one task make one line; then leisure and work without a task.
+        XCTAssertEqual(confirm.count, 3)
+        attachWindow("review-before")
 
-        // Newest first: the unsure one, then two sure ones.
-        revealInActivity(right.firstMatch)
-        right.firstMatch.click()
-        XCTAssertTrue(app.staticTexts["Right so far: sure 0 of 0, unsure 1 of 1"].waitForExistence(timeout: 5))
-        revealInActivity(wrong.firstMatch)
-        wrong.firstMatch.click()
-        let other = app.buttons["Work without a task"]
-        XCTAssertTrue(other.waitForExistence(timeout: 5))
-        other.click()
-        XCTAssertTrue(app.staticTexts["Right so far: sure 0 of 1, unsure 1 of 1"].waitForExistence(timeout: 5))
-        XCTAssertEqual(right.count, 1)
-        let after = XCTAttachment(screenshot: app.windows.firstMatch.screenshot())
-        after.name = "trial-after"; after.lifetime = .keepAlways; add(after)
+        // The longest line is first. Confirming saves its time, and Undo takes it back.
+        revealInActivity(confirm.firstMatch); confirm.firstMatch.click()
+        let undo = app.buttons["review-undo"]
+        XCTAssertTrue(undo.waitForExistence(timeout: 5))
+        XCTAssertEqual(confirm.count, 2)
+        XCTAssertTrue(app.staticTexts["Detected and assigned"].waitForExistence(timeout: 5))
+        attachWindow("review-saved")
+        revealInActivity(undo); undo.click()
+        XCTAssertTrue(undo.waitForNonExistence(timeout: 5))
+        XCTAssertEqual(confirm.count, 3)
+        XCTAssertFalse(app.staticTexts["Detected and assigned"].exists)
+
+        let last = change.element(boundBy: 2)
+        revealInActivity(last); last.click()
+        let leisure = app.buttons["Leisure"].firstMatch
+        XCTAssertTrue(leisure.waitForExistence(timeout: 5))
+        leisure.click()
+        XCTAssertTrue(undo.waitForExistence(timeout: 5))
+        XCTAssertEqual(confirm.count, 2)
 
         app.typeKey(",", modifierFlags: .command)
         XCTAssertTrue(app.descendants(matching: .any)["trial-toggle"].firstMatch.waitForExistence(timeout: 5))
-        let settings = XCTAttachment(screenshot: app.windows.firstMatch.screenshot())
-        settings.name = "trial-settings"; settings.lifetime = .keepAlways; add(settings)
+        // The corrected window was learned, and can be forgotten.
+        let learned = app.buttons["learned-windows"], pane = app.scrollViews.containing(.button, identifier: "learned-windows").firstMatch
+        XCTAssertTrue(learned.waitForExistence(timeout: 5))
+        for _ in 0..<12 where !learned.isHittable { pane.scroll(byDeltaX: 0, deltaY: -120) }
+        learned.click()
+        let forget = app.buttons["forget-window"].firstMatch
+        XCTAssertTrue(forget.waitForExistence(timeout: 5))
+        for _ in 0..<12 where !forget.isHittable { pane.scroll(byDeltaX: 0, deltaY: -80) }
+        attachWindow("review-settings")
+        forget.click()
+        XCTAssertTrue(learned.waitForNonExistence(timeout: 5))
     }
 
     func testOverviewOpensFirstAndItsAdviceWorks() {
@@ -263,7 +277,7 @@ final class DisciplinaUITests: XCTestCase {
         app.terminate()
         app.launchArguments = ["--ui-testing", "--seed-overview", "--open-default-page"]
         app.launch()
-        let link = app.buttons["overview-weekly-review"]
+        let link = app.links["overview-weekly-review"]
         XCTAssertTrue(link.waitForExistence(timeout: 15))
         link.click()
         XCTAssertTrue(app.staticTexts["review-total"].waitForExistence(timeout: 5))
@@ -274,7 +288,7 @@ final class DisciplinaUITests: XCTestCase {
     /// Scrolls Activity straight down to a trial button. On a small screen, such as CI's
     /// 1024×768, they start below the fold, and XCTest's own diagonal scroll barely moves the page.
     private func revealInActivity(_ button: XCUIElement) {
-        let pane = app.scrollViews.containing(.button, identifier: "trial-wrong").firstMatch
+        let pane = app.scrollViews.containing(.button, identifier: "review-change").firstMatch
         for _ in 0..<12 where !button.isHittable { pane.scroll(byDeltaX: 0, deltaY: -150) }
         XCTAssertTrue(button.isHittable, "pane=\(pane.frame) button=\(button.frame)")
     }

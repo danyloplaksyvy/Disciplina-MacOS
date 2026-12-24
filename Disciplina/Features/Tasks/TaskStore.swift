@@ -390,6 +390,13 @@ final class TaskStore {
         mutate { try timer.deleteSession(taskID: taskID, sessionID: sessionID) }
     }
 
+    /// Saves time the person confirmed. Nil when nothing was saved.
+    func saveDetected(taskID: UUID, stretches: [DetectedStretch]) -> [UUID]? {
+        var ids: [UUID] = []
+        return mutate { ids = try timer.addDetected(taskID: taskID, stretches: stretches) } ? ids : nil
+    }
+    @discardableResult func removeDetected(_ ids: [UUID]) -> Bool { ids.isEmpty || mutate { try timer.removeDetected(ids) } }
+
     func currentSeries(for item: TodoItem) -> RecurrenceSeries? {
         series.first { $0.id == item.seriesID && $0.enabled && $0.currentTaskID == item.id }
     }
