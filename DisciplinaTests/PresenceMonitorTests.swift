@@ -132,4 +132,57 @@ import Testing
         run(20, clock, store, monitor, input) { _ in 0 }
         #expect(monitor.nudge == nil)
     }
+
+    /// Seconds mode: blocks need 5 s of use and the log is published every second.
+    @Test func untrackedTimeIsAssignedAndComesBackWhenTheSessionIsDeleted() throws {
+        let (repo, clock, store, monitor, input, task) = try fixture()
+        clock.date = Date(timeIntervalSince1970: 1_700_000_000)
+        monitor.update(PresenceSettings(nudgeEnabled: false))
+        let day = LocalDay(clock.date)
+        run(10, clock, store, monitor, input) { _ in 0 }
+        let block = try #require(monitor.untrackedBlocks(on: day).first)
+        #expect(block.apps.map(\.bundleID) == ["com.apple.TextEdit"])
+        #expect(monitor.assign(block, to: task))
+        #expect(monitor.untrackedBlocks(on: day).isEmpty)
+        #expect(repo.sessions.first?.origin == .detected)
+        #expect(store.activity.days[day]?.first?.provenance == .detected)
+
+        #expect(store.deleteSession(taskID: task, sessionID: repo.sessions[0].id))
+        #expect(monitor.untrackedBlocks(on: day) == [block])
+        monitor.untracked.dismiss(block)
+        #expect(monitor.untrackedBlocks(on: day).isEmpty)
+    }
+
+    @Test func assigningTeachesTheAppAndFailedSavesKeepTheBlock() throws {
+        let (repo, clock, store, monitor, input, first) = try fixture()
+        clock.date = Date(timeIntervalSince1970: 1_700_000_000)
+        try store.service.create(title: "Other"); store.reload()
+        let other = try #require(repo.items.first { $0.id != first }?.id)
+        run(8, clock, store, monitor, input) { _ in 0 }
+        let day = LocalDay(clock.date)
+        let block = try #require(monitor.untrackedBlocks(on: day).first)
+        repo.failWrite = true
+        #expect(!monitor.assign(block, to: other))
+        #expect(repo.sessions.isEmpty)
+        repo.failWrite = false; store.reload()
+        #expect(monitor.untrackedBlocks(on: day) == [block])
+        #expect(monitor.assign(block, to: other))
+        #expect(monitor.suggestion(for: block)?.id == other)
+    }
+
+    @Test func usageLogIsSavedAndDeleted() throws {
+        let file = FileManager.default.temporaryDirectory.appendingPathComponent("usage-\(UUID()).json")
+        defer { try? FileManager.default.removeItem(at: file) }
+        let usage = UntrackedTime(file: file, unit: 60)
+        let start = Date(timeIntervalSince1970: 1_700_000_000)
+        for step in 0...6 {
+            usage.observe(PresenceSample(date: start + Double(step) * 5, idleSeconds: 0, frontmostBundleID: "xcode", runningTaskID: nil),
+                          settings: PresenceSettings())
+        }
+        usage.flush()
+        let reopened = UntrackedTime(file: file, unit: 60)
+        #expect(reopened.log.spans == [UsageSpan(bundleID: "xcode", start: start, end: start + 30)])
+        reopened.deleteLog()
+        #expect(UntrackedTime(file: file, unit: 60).log.spans.isEmpty)
+    }
 }

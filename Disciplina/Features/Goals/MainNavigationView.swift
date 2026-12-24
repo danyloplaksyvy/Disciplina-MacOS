@@ -3,6 +3,7 @@ import Observation
 
 struct MainNavigationView: View {
     let store: TaskStore
+    var presence: PresenceMonitor? = nil
     let openSettings: () -> Void
     private enum Destination: String, CaseIterable { case tasks = "Tasks", goals = "Goals", activity = "Activity" }
     @State private var destination: Destination = .tasks
@@ -35,7 +36,7 @@ struct MainNavigationView: View {
                             MainTaskWindowView(store: store).tint(Theme.accent)
                         }
                         RetainedDestination(isVisible: destination == .activity) { isVisible in
-                            ActivityView(store: store, isVisible: isVisible).tint(Theme.accent)
+                            ActivityView(store: store, presence: presence, isVisible: isVisible).tint(Theme.accent)
                         }
                         RetainedDestination(isVisible: destination == .goals) { _ in
                             GoalsView(store: store).tint(Theme.accent)
@@ -68,6 +69,9 @@ struct MainNavigationView: View {
                         compact = isCompact
                         visibility = isCompact || !wideSidebarVisible ? .detailOnly : .all
                     }
+                }
+                .onChange(of: presence?.untracked.showRequests ?? 0, initial: true) { _, requests in
+                    if requests > 0 { navigate(.activity) }
                 }
                 #if DEBUG || SEARCH_PROFILING
                 .onReceive(NotificationCenter.default.publisher(for: .benchmarkOpenGoal)) { _ in navigate(.goals) }

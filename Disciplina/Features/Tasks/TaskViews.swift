@@ -558,7 +558,7 @@ struct TaskDetailsView: View {
                 DisclosureGroup("Session details") {
                     VStack(alignment: .leading, spacing: 4) {
                         Text("\(session.origin == .manual ? "Work date" : "Started") \(session.startedAt.formatted())")
-                        if session.origin == .timer, let ended = session.endedAt { Text("Ended \(ended.formatted())") }
+                        if session.origin != .manual, let ended = session.endedAt { Text("Ended \(ended.formatted())") }
                         if let edited = session.durationEditedAt { Text("Duration edited \(edited.formatted())") }
                     }.foregroundStyle(.secondary).padding(.vertical, 4)
                 }.frame(maxWidth: .infinity, alignment: .leading)
@@ -1047,6 +1047,7 @@ struct MenuBarTaskView: View {
                 }
                 StoreErrorView(store: store)
                 if !store.unavailable, let presence { PresenceBannerView(presence: presence, store: store) }
+                if !store.unavailable, let presence { UntrackedTodayButton(presence: presence, store: store, openMain: openMain) }
                 if !store.unavailable, let item = store.featured { featuredTask(item) }
             }.fixedSize(horizontal: false, vertical: true)
             ScrollView {

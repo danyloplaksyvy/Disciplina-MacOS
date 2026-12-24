@@ -9,10 +9,10 @@ struct BackupDocument: Codable {
     var milestones: [Milestone]
     var series: [RecurrenceSeries]
     init(snapshot: TaskSnapshot, date: Date = Date()) {
-        formatVersion = 8; goals = snapshot.goals; milestones = snapshot.milestones; series = snapshot.series; exportedAt = date; tasks = snapshot.tasks; sessions = snapshot.sessions
+        formatVersion = 9; goals = snapshot.goals; milestones = snapshot.milestones; series = snapshot.series; exportedAt = date; tasks = snapshot.tasks; sessions = snapshot.sessions
     }
     @MainActor func validatedSnapshot() throws -> TaskSnapshot {
-        guard (1...8).contains(formatVersion) else { throw DataError.unsupportedVersion }
+        guard (1...9).contains(formatVersion) else { throw DataError.unsupportedVersion }
         var snapshot = TaskSnapshot(tasks: tasks, sessions: sessions, series: formatVersion >= 3 ? series : [], goals: formatVersion >= 4 ? goals : [], milestones: formatVersion >= 4 ? milestones : [])
         if formatVersion < 3 { for i in snapshot.tasks.indices { snapshot.tasks[i].seriesID = nil; snapshot.tasks[i].scheduledDay = nil } }
         if formatVersion < 4 {
