@@ -3,10 +3,11 @@ import Observation
 
 struct MainNavigationView: View {
     let store: TaskStore
-    var presence: PresenceMonitor? = nil
+    let presence: PresenceMonitor
+    let route: MainRoute
     let openSettings: () -> Void
-    private enum Destination: String, CaseIterable { case tasks = "Tasks", goals = "Goals", activity = "Activity" }
-    @State private var destination: Destination = .tasks
+    private typealias Destination = MainRoute.Destination
+    private var destination: Destination { route.destination }
     @State private var visibility: NavigationSplitViewVisibility = .all
     @State private var compact = false
     @State private var wideSidebarVisible = true
@@ -17,7 +18,7 @@ struct MainNavigationView: View {
                 List {
                     ForEach(Destination.allCases, id: \.self) { value in
                         Button { navigate(value) } label: {
-                            Label(value.rawValue, systemImage: value == .tasks ? "checklist" : value == .goals ? "target" : "calendar")
+                            Label(value.rawValue, systemImage: Self.symbol(value))
                                 .frame(maxWidth: .infinity, alignment: .leading).padding(.vertical, 5).contentShape(Rectangle())
                         }.buttonStyle(.plain).listRowBackground(destination == value ? Theme.accent.opacity(0.16) : Color.clear)
                             .accessibilityIdentifier("navigate-\(value.rawValue.lowercased())")
@@ -32,14 +33,17 @@ struct MainNavigationView: View {
                     // Each destination keeps its SwiftUI state in a retained native host.
                     // Native hiding also removes embedded scroll views from hit testing.
                     ZStack {
+                        RetainedDestination(isVisible: destination == .overview) { isVisible in
+                            OverviewView(store: store, advice: presence.advice, route: route, isVisible: isVisible).tint(Theme.accent)
+                        }
                         RetainedDestination(isVisible: destination == .tasks) { _ in
                             MainTaskWindowView(store: store).tint(Theme.accent)
                         }
                         RetainedDestination(isVisible: destination == .activity) { isVisible in
-                            ActivityView(store: store, presence: presence, isVisible: isVisible).tint(Theme.accent)
+                            ActivityView(store: store, presence: presence, route: route, isVisible: isVisible).tint(Theme.accent)
                         }
                         RetainedDestination(isVisible: destination == .goals) { _ in
-                            GoalsView(store: store).tint(Theme.accent)
+                            GoalsView(store: store, route: route).tint(Theme.accent)
                         }
                     }
                 }.frame(minWidth: 0, maxWidth: .infinity, maxHeight: .infinity)
@@ -95,7 +99,15 @@ struct MainNavigationView: View {
 
     private func navigate(_ value: Destination) {
         NSApp.keyWindow?.makeFirstResponder(nil)
-        destination = value
+        route.destination = value
+    }
+    private static func symbol(_ value: Destination) -> String {
+        switch value {
+        case .overview: "gauge.with.needle"
+        case .tasks: "checklist"
+        case .goals: "target"
+        case .activity: "calendar"
+        }
     }
 }
 

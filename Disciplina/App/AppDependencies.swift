@@ -12,6 +12,8 @@ final class AppDependencies {
     let menuHelper = MenuBarHelperService()
     let notifications = NotificationService()
     private(set) var presence: PresenceMonitor?
+    /// UI tests start on Tasks, which nearly all of them use; `--open-default-page` checks the real first page.
+    let route = MainRoute(isTestEnvironment && !ProcessInfo.processInfo.arguments.contains("--open-default-page") ? .tasks : .overview)
     private var testingMode = false
     private var simulatedFailureConsumed = false
     private var persistence: PersistenceController?
@@ -162,6 +164,9 @@ final class AppDependencies {
                 }
                 try SwiftDataTaskRepository(context: persistence.container.mainContext).commit(snapshot)
             }
+            if testing && ProcessInfo.processInfo.arguments.contains("--seed-overview") {
+                try SwiftDataTaskRepository(context: persistence.container.mainContext).commit(Self.overviewDemo())
+            }
             if testing && ProcessInfo.processInfo.arguments.contains("--seed-trial"), let location {
                 let now = Date(), task = try SwiftDataTaskRepository(context: persistence.container.mainContext).snapshot().tasks.first
                 func entry(_ minutes: Double, _ app: String, _ title: String, _ choice: ActivityChoice, sure: Bool) -> TrialEntry {
@@ -184,6 +189,42 @@ final class AppDependencies {
             startupError = "Disciplina could not open your task database. Your existing data has not been replaced. \(error.localizedDescription)"
         }
     }
+    #if DEBUG || SEARCH_PROFILING
+    /// One goal behind, one on pace, one without a date, and work that belongs to no goal.
+    static func overviewDemo(now: Date = Date()) -> TaskSnapshot {
+        var snapshot = TaskSnapshot()
+        let calendar = LocalDay.calendar(), today = LocalDay(now)
+        func ago(_ days: Int) -> Date { calendar.date(byAdding: .day, value: -days, to: now)! }
+        func goal(_ title: String, _ criteria: String, created: Int, target: Int?, done: Int, steps: [String], doneAgo: Int) -> UUID {
+            let id = UUID()
+            snapshot.goals.append(Goal(id: id, title: title, successCriteria: criteria, targetDay: target.map { today.adding($0) }, createdAt: ago(created), updatedAt: ago(created)))
+            for (index, step) in steps.enumerated() {
+                snapshot.milestones.append(Milestone(id: UUID(), goalID: id, title: step, sortOrder: index, createdAt: ago(created), updatedAt: ago(created), completedAt: index < done ? ago(doneAgo) : nil))
+            }
+            return id
+        }
+        func task(_ title: String, goal: UUID?, created: Int, type: TaskType?, minutes: [Int: Int] = [:]) -> UUID {
+            let id = UUID()
+            snapshot.tasks.append(TodoItem(id: id, title: title, createdAt: ago(created), updatedAt: ago(created), completedAt: nil, goalID: goal, taskType: type))
+            for (day, value) in minutes {
+                let start = ago(day), session = UUID(), time = Int64(value) * 60_000
+                snapshot.sessions.append(WorkSession(id: session, taskID: id, startedAt: start, endedAt: start, accumulatedMilliseconds: time, lastCheckpointAt: start,
+                    endReason: .manuallyAdded, origin: .manual, goalIDAtStart: goal,
+                    allocations: [DailyAllocation(id: UUID(), sessionID: session, day: LocalDay(start), timeZoneID: calendar.timeZone.identifier, milliseconds: time, provenance: .manual)]))
+            }
+            return id
+        }
+        let course = goal("Finish the Kotlin course", "Pass the final exercise", created: 20, target: 20, done: 2,
+                          steps: ["Basics", "Functions", "Classes", "Generics", "Coroutines", "Flow", "Testing", "Final project"], doneAgo: 6)
+        _ = goal("3000 push-ups this month", "100 a day", created: 18, target: 12, done: 18, steps: (1...30).map { "\($0 * 100)" }, doneAgo: 0)
+        _ = goal("Find a new job", "A signed offer", created: 4, target: nil, done: 1, steps: ["Update CV", "Apply to ten companies", "Interviews"], doneAgo: 2)
+        _ = task("Read the Generics chapter", goal: course, created: 3, type: .work, minutes: [6: 80, 8: 45])
+        let app = task("Side project", goal: nil, created: 2, type: nil, minutes: [0: 95, 1: 60, 2: 30])
+        _ = task("Chess", goal: nil, created: 2, type: .leisure, minutes: [1: 25])
+        snapshot.appendToPlan(id: app, day: today)
+        return snapshot
+    }
+    #endif
     /// 1.5.0 logged app use and kept it for 14 days. Nothing writes that log any more, so it goes once it is that old.
     static func removeOldUsageLog(in root: URL, now: Date = Date()) {
         let file = root.appendingPathComponent("Disciplina-usage.json")
@@ -233,6 +274,15 @@ final class AppDependencies {
                                        trial: ActivityTrial(store: store, file: location?.root.appendingPathComponent(ActivityTrial.fileName),
                                                             unit: PresenceMonitor.secondsMode ? 1 : 60))
         presence.openPopover = { [weak self] in self?.menuBar?.open() }
+        presence.advice.open = { [weak self] target in
+            guard let self else { return }
+            switch target {
+            case .overview: route.destination = .overview
+            case .goal(let id): route.openGoal(id)
+            }
+            openMain?()
+        }
+        route.forgetSelection()
         self.presence = presence
         if !testing || presenceInTests { presence.start() }
         observeCalendar()
@@ -378,8 +428,8 @@ private struct MainWindowContent: View {
     let openSettings: () -> Void
     var body: some View {
         Group {
-            if let store = dependencies.store {
-                MainNavigationView(store: store, presence: dependencies.presence, openSettings: openSettings).id(ObjectIdentifier(store))
+            if let store = dependencies.store, let presence = dependencies.presence {
+                MainNavigationView(store: store, presence: presence, route: dependencies.route, openSettings: openSettings).id(ObjectIdentifier(store))
             } else { StartupFailureView(dependencies: dependencies) }
         }
     }

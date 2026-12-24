@@ -1,11 +1,11 @@
 import Foundation
 import UserNotifications
 
-/// Posts the idle and "no timer running" notifications and routes their buttons back.
+/// Posts the idle, "no timer running" and daily advice notifications and routes their buttons back.
 @MainActor
 final class NotificationService: NSObject, UNUserNotificationCenterDelegate {
-    enum Kind: String, Sendable { case nudge = "presence.nudge", idle = "presence.idle" }
-    enum Action: String, Sendable { case start, notNow, resume, keep }
+    enum Kind: String, Sendable { case nudge = "presence.nudge", idle = "presence.idle", advicePlan = "advice.plan", adviceOpen = "advice.open" }
+    enum Action: String, Sendable { case start, notNow, resume, keep, plan, open }
 
     /// The action is nil when the notification itself was clicked.
     var onAction: ((Kind, Action?) -> Void)?
@@ -16,8 +16,8 @@ final class NotificationService: NSObject, UNUserNotificationCenterDelegate {
         guard !configured else { return }
         configured = true
         center.delegate = self
-        // A reminder or idle notice from before a quit has nothing left to act on.
-        let identifiers = [Kind.nudge.rawValue, Kind.idle.rawValue]
+        // A notification from before a quit has nothing left to act on.
+        let identifiers = [Kind.nudge, .idle, .advicePlan, .adviceOpen].map(\.rawValue)
         center.removeDeliveredNotifications(withIdentifiers: identifiers)
         center.removePendingNotificationRequests(withIdentifiers: identifiers)
         center.setNotificationCategories([
@@ -28,6 +28,12 @@ final class NotificationService: NSObject, UNUserNotificationCenterDelegate {
             UNNotificationCategory(identifier: Kind.idle.rawValue, actions: [
                 UNNotificationAction(identifier: Action.resume.rawValue, title: "Resume"),
                 UNNotificationAction(identifier: Action.keep.rawValue, title: "Keep Idle Time")
+            ], intentIdentifiers: []),
+            UNNotificationCategory(identifier: Kind.advicePlan.rawValue, actions: [
+                UNNotificationAction(identifier: Action.plan.rawValue, title: "Plan for Today")
+            ], intentIdentifiers: []),
+            UNNotificationCategory(identifier: Kind.adviceOpen.rawValue, actions: [
+                UNNotificationAction(identifier: Action.open.rawValue, title: "Open")
             ], intentIdentifiers: [])
         ])
     }

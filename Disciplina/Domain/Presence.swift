@@ -14,6 +14,8 @@ struct PresenceSettings: Equatable, Codable, Sendable {
     var excludedBundleIDs: [String] = []
     /// Trial: judge activity by what is on screen. Off until the person turns it on.
     var judgeScreen = false
+    /// One notification a day with the most important recommendation.
+    var dailyAdvice = true
 
     var normalized: Self {
         var value = self
@@ -45,6 +47,7 @@ extension PresenceSettings {
         nudgeMinutes = try values.decodeIfPresent(Int.self, forKey: .nudgeMinutes) ?? nudgeMinutes
         excludedBundleIDs = try values.decodeIfPresent([String].self, forKey: .excludedBundleIDs) ?? excludedBundleIDs
         judgeScreen = try values.decodeIfPresent(Bool.self, forKey: .judgeScreen) ?? judgeScreen
+        dailyAdvice = try values.decodeIfPresent(Bool.self, forKey: .dailyAdvice) ?? dailyAdvice
     }
 }
 

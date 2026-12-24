@@ -30,6 +30,8 @@ final class PresenceMonitor {
     private(set) var idle: IdleTrim?
     /// Trial of judging activity by what is on screen.
     let trial: ActivityTrial
+    /// Recommendations and their daily notification.
+    let advice: AdviceMonitor
 
     @ObservationIgnored private var policy: PresencePolicy
     @ObservationIgnored private weak var store: TaskStore?
@@ -53,6 +55,11 @@ final class PresenceMonitor {
          frontmost: @escaping () -> String? = { NSWorkspace.shared.frontmostApplication?.bundleIdentifier },
          now: @escaping () -> Date = Date.init, secondsMode: Bool = PresenceMonitor.secondsMode, trial: ActivityTrial? = nil) {
         self.trial = trial ?? ActivityTrial(store: store, file: nil, unit: secondsMode ? 1 : 60)
+        advice = AdviceMonitor(store: store, defaults: defaults, now: now, unit: secondsMode ? 1 : 60, send: { item in
+            var plans = false
+            if case .plan = item.action { plans = true }
+            notifications.post(plans ? .advicePlan : .adviceOpen, title: item.title, body: item.reason)
+        })
         self.store = store
         self.now = now
         interval = secondsMode ? .seconds(1) : .seconds(5)
@@ -124,6 +131,7 @@ final class PresenceMonitor {
         if let wokeAt { idle = min(idle, max(0, date.timeIntervalSince(wokeAt))) }
         let sample = PresenceSample(date: date, idleSeconds: idle, frontmostBundleID: frontmost(), runningTaskID: running)
         trial.observe(sample, settings: settings)
+        advice.observe(sample, settings: settings)
         let events = policy.observe(sample)
         for event in events { handle(event, store: store) }
         if policy.memory != memory { saveMemory() }
@@ -209,6 +217,7 @@ final class PresenceMonitor {
         case (.nudge, .notNow): notNow()
         case (.idle, .resume): resumeIdle()
         case (.idle, .keep): keepIdleTime()
+        case (.advicePlan, _), (.adviceOpen, _): advice.answerNotification(action)
         default: openPopover?()
         }
     }

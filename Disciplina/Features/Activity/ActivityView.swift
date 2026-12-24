@@ -2,15 +2,16 @@ import SwiftUI
 
 struct ActivityView: View {
     let store: TaskStore
-    var presence: PresenceMonitor? = nil
+    let presence: PresenceMonitor
+    let route: MainRoute
     var isVisible = true
     @State private var hasOpened = false
     @State private var selection = LocalDay(Date())
-    @State private var weekly = false
     @State private var taskID: UUID?
     @State private var goalID: UUID?
     @State private var goalEditor = false
     @FocusState private var calendarFocused: Bool
+    private var weekly: Bool { route.weekly }
     private var calendar: Calendar {
         var cal = LocalDay.calendar(); cal.firstWeekday = Calendar.current.firstWeekday
         cal.minimumDaysInFirstWeek = Calendar.current.minimumDaysInFirstWeek
@@ -40,7 +41,7 @@ struct ActivityView: View {
                 GoalDetailView(goal: goal, store: store, edit: { goalEditor = true }, openTask: { taskID = $0 })
                     .sheet(isPresented: $goalEditor) { GoalEditorView(store: store, goal: goal) { _ in } }
             } else {
-                Picker("Activity view", selection: $weekly) { Text("Calendar").tag(false); Text("Weekly Review").tag(true) }.pickerStyle(.segmented).frame(maxWidth: 360)
+                Picker("Activity view", selection: Binding(get: { route.weekly }, set: { route.weekly = $0 })) { Text("Calendar").tag(false); Text("Weekly Review").tag(true) }.pickerStyle(.segmented).frame(maxWidth: 360)
                 HStack {
                     Button { movePeriod(-1) } label: { Image(systemName: "chevron.left") }.accessibilityLabel(weekly ? "Previous week" : "Previous month")
                     Text(weekly ? "\(period.start.formatted(date: .abbreviated, time: .omitted)) – \(period.end.addingTimeInterval(-1).formatted(date: .abbreviated, time: .omitted))" : selectedDate.formatted(.dateTime.month(.wide).year())).font(.headline)
@@ -49,7 +50,7 @@ struct ActivityView: View {
                         .accessibilityIdentifier("activity-current-period")
                 }
                 if weekly {
-                    ScrollView { VStack(alignment: .leading, spacing: 16) { detail; weeklySummary } }.accessibilityIdentifier("weekly-review")
+                    ScrollView { VStack(alignment: .leading, spacing: 16) { review; detail; weeklySummary } }.accessibilityIdentifier("weekly-review")
                 } else {
                     GeometryReader { geometry in
                         if geometry.size.width >= 900 {
@@ -61,6 +62,10 @@ struct ActivityView: View {
         }.padding(24).frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
             .onChange(of: isVisible, initial: true) { _, visible in
                 if visible && !hasOpened { selection = LocalDay(Date(), calendar: calendar); hasOpened = true }
+            }
+            .onChange(of: route.reviewRequests) { _, _ in
+                taskID = nil; goalID = nil; hasOpened = true
+                selection = LocalDay(Date(), calendar: calendar)
             }
     }
     private func movePeriod(_ amount: Int) {
@@ -121,7 +126,7 @@ struct ActivityView: View {
     private var detail: some View {
         VStack(alignment: .leading, spacing: 12) {
             if !weekly { Text(selection.formatted).font(.title3.bold()) }
-            if !weekly, let presence { TrialDecisionsView(presence: presence, store: store, day: selection) }
+            if !weekly { TrialDecisionsView(presence: presence, store: store, day: selection) }
             if store.unavailable { Text("Activity totals are unavailable until recovery succeeds.") }
             else {
                 let byType = ActivitySummary.byTaskType(entries, types: store.activityTypes)
@@ -178,6 +183,26 @@ struct ActivityView: View {
             }
             HStack { Text("Unassigned"); Spacer(); Text(store.unavailable ? "—" : totalText(entries.filter { $0.goalID == nil })) }
             Text("Goal totals include any separately labeled legacy time above.").font(.caption).foregroundStyle(.secondary)
+        }
+    }
+    @ViewBuilder private var review: some View {
+        if let data = presence.advice.data() {
+            let review = WeeklyReview(data, week: selectedDate)
+            VStack(alignment: .leading, spacing: 8) {
+                Text(review.total).accessibilityIdentifier("review-total")
+                if !review.moved.isEmpty {
+                    Text("What moved").font(.headline)
+                    ForEach(Array(review.moved.enumerated()), id: \.offset) { Text($0.element) }
+                }
+                if !review.stalled.isEmpty {
+                    Text("No progress").font(.headline)
+                    Text(review.stalled.joined(separator: ", "))
+                }
+                if let suggestion = review.suggestion { Label(suggestion, systemImage: "lightbulb").padding(.top, 4) }
+            }.fixedSize(horizontal: false, vertical: true).textSelection(.enabled)
+                .padding(14).frame(maxWidth: .infinity, alignment: .leading)
+                .background(.quaternary.opacity(0.5), in: RoundedRectangle(cornerRadius: 9))
+                .accessibilityElement(children: .contain).accessibilityIdentifier("weekly-story")
         }
     }
     private var weeklySummary: some View {
