@@ -134,6 +134,13 @@ final class AppDependencies {
                 }
                 try SwiftDataTaskRepository(context: persistence.container.mainContext).commit(snapshot)
             }
+            if testing && ProcessInfo.processInfo.arguments.contains("--seed-untracked"), let location {
+                var log = UsageLog()
+                let now = Date()
+                log.record("com.apple.TextEdit", from: now - 70 * 60, to: now - 40 * 60)
+                log.record("com.apple.Safari", from: now - 25 * 60, to: now - 10 * 60)
+                try JSONEncoder().encode(log).write(to: location.root.appendingPathComponent(UntrackedTime.fileName))
+            }
             #endif
             install(persistence, testing: testing)
             #if DEBUG || SEARCH_PROFILING
@@ -168,7 +175,8 @@ final class AppDependencies {
             object: nil, queue: .main) { [weak store] _ in
             MainActor.assumeIsolated { store?.timer.timeEnvironmentChanged() }
         }
-        AppCoordinator.prepareToQuit = { [weak store] in
+        AppCoordinator.prepareToQuit = { [weak self, weak store] in
+            self?.presence?.untracked.flush()
             guard let store else { return true }
             guard store.timer.running != nil || store.timer.failure != nil else { return true }
             if store.unavailable { store.reload(); if store.unavailable { return false } }
@@ -181,7 +189,8 @@ final class AppDependencies {
             suite.removePersistentDomain(forName: "Disciplina-presence-testing")
             presenceDefaults = suite
         } else { presenceDefaults = .standard }
-        let presence = PresenceMonitor(store: store, notifications: notifications, defaults: presenceDefaults)
+        let presence = PresenceMonitor(store: store, notifications: notifications, defaults: presenceDefaults,
+                                       usageFile: location?.root.appendingPathComponent(UntrackedTime.fileName))
         presence.openPopover = { [weak self] in self?.menuBar?.open() }
         self.presence = presence
         if !testing || presenceInTests { presence.start() }
@@ -329,7 +338,7 @@ private struct MainWindowContent: View {
     var body: some View {
         Group {
             if let store = dependencies.store {
-                MainNavigationView(store: store, openSettings: openSettings).id(ObjectIdentifier(store))
+                MainNavigationView(store: store, presence: dependencies.presence, openSettings: openSettings).id(ObjectIdentifier(store))
             } else { StartupFailureView(dependencies: dependencies) }
         }
     }

@@ -188,6 +188,53 @@ final class DisciplinaUITests: XCTestCase {
 
     // MARK: Drag and drop (seeded long list)
 
+    func testUntrackedTimeIsAssignedAndDismissed() {
+        app.terminate()
+        app.launchArguments = ["--ui-testing", "--seed-drag-demo", "--seed-untracked"]
+        app.launch()
+        let activity = app.buttons["navigate-activity"]
+        XCTAssertTrue(activity.waitForExistence(timeout: 15))
+        activity.click()
+        let assign = app.buttons.matching(identifier: "untracked-assign")
+        XCTAssertTrue(assign.firstMatch.waitForExistence(timeout: 10))
+        XCTAssertEqual(assign.count, 2)
+        let before = XCTAttachment(screenshot: app.windows.firstMatch.screenshot())
+        before.name = "untracked-before"; before.lifetime = .keepAlways; add(before)
+
+        assign.firstMatch.click()
+        XCTAssertTrue(app.staticTexts["Detected and assigned"].firstMatch.waitForExistence(timeout: 5))
+        XCTAssertEqual(assign.count, 1)
+        app.buttons["untracked-choose"].click()
+        let search = app.textFields["untracked-search"]
+        XCTAssertTrue(search.waitForExistence(timeout: 5))
+        let chooser = XCTAttachment(screenshot: app.windows.firstMatch.screenshot())
+        chooser.name = "untracked-chooser"; chooser.lifetime = .keepAlways; add(chooser)
+        app.typeKey(.escape, modifierFlags: [])
+        XCTAssertTrue(search.waitForNonExistence(timeout: 5))
+        app.buttons["untracked-dismiss"].click()
+        XCTAssertTrue(assign.firstMatch.waitForNonExistence(timeout: 5))
+        let after = XCTAttachment(screenshot: app.windows.firstMatch.screenshot())
+        after.name = "untracked-after"; after.lifetime = .keepAlways; add(after)
+    }
+
+    func testPopoverOpensUntrackedTimeAndSettingsShowTheLog() {
+        app.terminate()
+        app.launchArguments = ["--ui-testing", "--seed-drag-demo", "--seed-untracked"]
+        app.launch()
+        XCTAssertTrue(app.statusItems.firstMatch.waitForExistence(timeout: 15))
+        app.statusItems.firstMatch.click()
+        let line = app.dialogs["status-panel"].buttons["untracked-today"]
+        XCTAssertTrue(line.waitForExistence(timeout: 5))
+        let popover = XCTAttachment(screenshot: app.dialogs["status-panel"].screenshot())
+        popover.name = "untracked-popover"; popover.lifetime = .keepAlways; add(popover)
+        line.click()
+        XCTAssertTrue(app.staticTexts["activity-heading"].waitForExistence(timeout: 5))
+        XCTAssertTrue(app.buttons["untracked-assign"].firstMatch.waitForExistence(timeout: 5))
+        app.typeKey(",", modifierFlags: .command)
+        let toggle = app.descendants(matching: .any)["untracked-toggle"].firstMatch
+        XCTAssertTrue(toggle.waitForExistence(timeout: 5))
+    }
+
     private func launchDragDemo() -> XCUIElement {
         app.terminate()
         app.launchArguments = ["--ui-testing", "--seed-drag-demo"]

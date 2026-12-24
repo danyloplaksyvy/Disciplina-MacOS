@@ -4,6 +4,7 @@ import Foundation
 struct PresenceSettings: Equatable, Codable, Sendable {
     static let idleRange = 1...60
     static let nudgeRange = 5...60
+    static let retentionRange = 1...30
     static let key = "presenceSettings"
 
     var idlePauseEnabled = true
@@ -12,11 +13,15 @@ struct PresenceSettings: Equatable, Codable, Sendable {
     var nudgeMinutes = 10
     /// While one of these apps is in front there are no reminders and no idle pause.
     var excludedBundleIDs: [String] = []
+    /// Log which app is in front while no timer runs, to review and assign later.
+    var recordUntracked = true
+    var retentionDays = 14
 
     var normalized: Self {
         var value = self
         value.idlePauseMinutes = min(max(idlePauseMinutes, Self.idleRange.lowerBound), Self.idleRange.upperBound)
         value.nudgeMinutes = min(max(nudgeMinutes, Self.nudgeRange.lowerBound), Self.nudgeRange.upperBound)
+        value.retentionDays = min(max(retentionDays, Self.retentionRange.lowerBound), Self.retentionRange.upperBound)
         var seen = Set<String>()
         value.excludedBundleIDs = excludedBundleIDs.filter { !$0.isEmpty && seen.insert($0).inserted }
         return value
@@ -29,6 +34,21 @@ struct PresenceSettings: Equatable, Codable, Sendable {
 
     func save(to defaults: UserDefaults) {
         if let data = try? JSONEncoder().encode(normalized) { defaults.set(data, forKey: Self.key) }
+    }
+}
+
+// Settings saved by an earlier version lack the newer keys; keep the rest instead of falling back to defaults.
+extension PresenceSettings {
+    init(from decoder: Decoder) throws {
+        let values = try decoder.container(keyedBy: CodingKeys.self)
+        self.init()
+        idlePauseEnabled = try values.decodeIfPresent(Bool.self, forKey: .idlePauseEnabled) ?? idlePauseEnabled
+        idlePauseMinutes = try values.decodeIfPresent(Int.self, forKey: .idlePauseMinutes) ?? idlePauseMinutes
+        nudgeEnabled = try values.decodeIfPresent(Bool.self, forKey: .nudgeEnabled) ?? nudgeEnabled
+        nudgeMinutes = try values.decodeIfPresent(Int.self, forKey: .nudgeMinutes) ?? nudgeMinutes
+        excludedBundleIDs = try values.decodeIfPresent([String].self, forKey: .excludedBundleIDs) ?? excludedBundleIDs
+        recordUntracked = try values.decodeIfPresent(Bool.self, forKey: .recordUntracked) ?? recordUntracked
+        retentionDays = try values.decodeIfPresent(Int.self, forKey: .retentionDays) ?? retentionDays
     }
 }
 
@@ -141,6 +161,9 @@ struct PresencePolicy: Equatable, Sendable {
 
     /// Withdraws a reminder that was not shown; it fires again while the streak still qualifies.
     mutating func retractNudge() { nudged = false }
+
+    /// The person said which task this app was used for.
+    mutating func learn(app bundleID: String, task taskID: UUID) { memory[bundleID] = taskID }
 
     /// After sleep or a settings change, start counting again from nothing.
     mutating func reset() {

@@ -2,6 +2,7 @@ import SwiftUI
 
 struct ActivityView: View {
     let store: TaskStore
+    var presence: PresenceMonitor? = nil
     var isVisible = true
     @State private var hasOpened = false
     @State private var selection = LocalDay(Date())
@@ -60,6 +61,11 @@ struct ActivityView: View {
         }.padding(24).frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
             .onChange(of: isVisible, initial: true) { _, visible in
                 if visible && !hasOpened { selection = LocalDay(Date(), calendar: calendar); hasOpened = true }
+            }
+            .onChange(of: presence?.untracked.showRequests ?? 0, initial: true) { _, requests in
+                guard requests > 0 else { return }
+                taskID = nil; goalID = nil; weekly = false
+                selection = LocalDay(Date(), calendar: calendar); hasOpened = true
             }
     }
     private func movePeriod(_ amount: Int) {
@@ -120,6 +126,7 @@ struct ActivityView: View {
     private var detail: some View {
         VStack(alignment: .leading, spacing: 12) {
             if !weekly { Text(selection.formatted).font(.title3.bold()) }
+            if !weekly, let presence { UntrackedTimeView(presence: presence, store: store, day: selection) }
             if store.unavailable { Text("Activity totals are unavailable until recovery succeeds.") }
             else {
                 let byType = ActivitySummary.byTaskType(entries, types: store.activityTypes)
@@ -132,7 +139,10 @@ struct ActivityView: View {
                 }
                 Divider()
                 summaryLine("Measured", entries.filter { !$0.legacy && $0.provenance == .measured })
-                summaryLine("Manual or corrected", entries.filter { !$0.legacy && $0.provenance != .measured })
+                summaryLine("Manual or corrected", entries.filter { !$0.legacy && $0.provenance != .measured && $0.provenance != .detected })
+                if entries.contains(where: { $0.provenance == .detected }) {
+                    summaryLine("Detected and assigned", entries.filter { $0.provenance == .detected })
+                }
                 if entries.contains(where: \.legacy) {
                     summaryLine("Legacy time", entries.filter(\.legacy))
                     Text("Legacy time is assigned to the session start date. Its daily distribution was not recorded.").font(.caption).foregroundStyle(.secondary)
@@ -150,7 +160,7 @@ struct ActivityView: View {
                     }.buttonStyle(.plain).foregroundStyle(Theme.accent).accessibilityIdentifier("activity-task-\(entry.id)")
                     if task?.deletedAt != nil { Text("Deleted task").font(.caption) }
                     Text("\(entry.startedAt.formatted(date: .abbreviated, time: .shortened)) · \(store.unavailable ? "—" : DurationText.precise(entry.milliseconds))").font(.caption)
-                    Text(entry.legacy ? (entry.provenance == .corrected ? "Legacy · session start date · Edited duration" : "Legacy · session start date") : entry.provenance == .manual ? "Manually added" : entry.provenance == .corrected ? "Corrected duration" : "Measured work").font(.caption).foregroundStyle(.secondary)
+                    Text(entry.legacy ? (entry.provenance == .corrected ? "Legacy · session start date · Edited duration" : "Legacy · session start date") : entry.provenance == .manual ? "Manually added" : entry.provenance == .corrected ? "Corrected duration" : entry.provenance == .detected ? "Detected and assigned" : "Measured work").font(.caption).foregroundStyle(.secondary)
                 }.padding(.vertical, 4)
             }
         }.frame(maxWidth: .infinity, alignment: .leading)

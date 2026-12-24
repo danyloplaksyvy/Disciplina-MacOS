@@ -23,6 +23,7 @@ extension SessionEndReason {
         case .systemSleep: "System sleep"
         case .appQuit: "App quit"
         case .manuallyAdded: "Manually added"
+        case .detected: "Detected"
         case .interrupted: "Interrupted"
         case .goalChanged: "Goal changed"
         case .idle: "Paused when idle"

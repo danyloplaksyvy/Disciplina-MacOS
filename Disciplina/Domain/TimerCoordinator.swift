@@ -436,6 +436,20 @@ final class TimerCoordinator {
         }
     }
 
+    /// Records untracked time the person assigned to a task, with its real start and end.
+    func addDetected(taskID: UUID, start: Date, end: Date, milliseconds: Int64) throws {
+        guard milliseconds > 0, start.timeIntervalSince1970.isFinite, end > start,
+              Double(milliseconds) <= end.timeIntervalSince(start) * 1000 + 1 else { throw SessionEditError.invalidDuration }
+        try changeSessions(taskID: taskID) { state, _ in
+            var session = WorkSession(id: makeID(), taskID: taskID, startedAt: start, endedAt: end,
+                accumulatedMilliseconds: milliseconds, lastCheckpointAt: end, endReason: .detected, origin: .detected,
+                goalIDAtStart: state.tasks.first { $0.id == taskID }?.goalID, allocations: [])
+            try session.allocate(milliseconds: milliseconds, from: start, calendar: calendar(), makeID: makeID)
+            for index in session.allocations!.indices { session.allocations![index].provenance = .detected }
+            state.sessions.append(session)
+        }
+    }
+
     func sessionForEditing(taskID: UUID, sessionID: UUID) throws -> SessionEditingSnapshot {
         guard failure == nil else { throw DataError.timerUnavailable }
         let currentCalendar = calendar()

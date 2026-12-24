@@ -372,6 +372,9 @@ final class TaskStore {
     @discardableResult func addSession(taskID: UUID, date: Date, milliseconds: Int64) -> Bool {
         mutate { try timer.addSession(taskID: taskID, date: date, milliseconds: milliseconds) }
     }
+    @discardableResult func addDetected(taskID: UUID, block: UntrackedBlock) -> Bool {
+        mutate { try timer.addDetected(taskID: taskID, start: block.start, end: block.end, milliseconds: block.milliseconds) }
+    }
     @discardableResult func editSession(_ snapshot: SessionEditingSnapshot, correction: SessionCorrection) -> Bool {
         mutate {
             try timer.correctSession(taskID: snapshot.session.taskID, sessionID: snapshot.session.id,

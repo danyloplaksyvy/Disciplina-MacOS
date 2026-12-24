@@ -1,10 +1,11 @@
 import Foundation
 
 enum SessionEndReason: String, Codable, Sendable {
-    case paused, switchedTask, completed, movedToTodo, deleted, systemSleep, appQuit, interrupted, manuallyAdded, goalChanged, idle
+    case paused, switchedTask, completed, movedToTodo, deleted, systemSleep, appQuit, interrupted, manuallyAdded, goalChanged, idle, detected
 }
 
-enum SessionOrigin: String, Codable, Sendable { case timer, manual }
+/// `detected` time was logged while no timer ran and later assigned to a task by the person.
+enum SessionOrigin: String, Codable, Sendable { case timer, manual, detected }
 
 struct WorkSession: Identifiable, Equatable, Codable, Sendable {
     let id: UUID
@@ -80,7 +81,9 @@ struct TaskSnapshot: Equatable, Codable, Sendable {
                   session.startedAt.timeIntervalSince1970.isFinite,
                   [session.endedAt, session.lastCheckpointAt, session.durationEditedAt].compactMap({ $0 }).allSatisfy({ $0.timeIntervalSince1970.isFinite }),
                   session.origin != .manual || (session.endedAt == session.startedAt && session.lastCheckpointAt == session.startedAt && session.endReason == .manuallyAdded),
-                  session.origin != .timer || session.endReason != .manuallyAdded,
+                  session.origin == .manual || session.endReason != .manuallyAdded,
+                  (session.origin == .detected) == (session.endReason == .detected),
+                  session.origin != .detected || session.endedAt.map { $0 > session.startedAt } ?? false,
                   session.endedAt != nil || (task.status == .inProgress && task.deletedAt == nil)
             else { throw DataError.invalidSnapshot }
             let sum = (totals[task.id] ?? 0).addingReportingOverflow(session.accumulatedMilliseconds)

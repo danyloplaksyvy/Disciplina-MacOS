@@ -11,6 +11,10 @@
 # typing take 5 s instead of 0.5 s. Override with SCROLL_MIN_FPS, SCROLL_MAX_HITCH_MS
 # and SEARCH_MAX_MS.
 #
+# Search typing gets up to three tries and the fastest one counts. It lasts a second or two,
+# so a busy hosted runner can triple it (1.7 s one run, 5-6 s the next, same app code). Load
+# only ever adds time, and a real slowdown is over the limit in every try.
+#
 # TASK_SCROLL_REPORT_ONLY=1 prints the task list scroll result without checking it. CI sets
 # it: scrolling a List reaches new rows constantly, and AppKit has each one sized by SwiftUI
 # ("automatic row heights"). That takes 1-2 ms per row on an M-series Mac and about 20 ms on
@@ -49,10 +53,11 @@ run() {
 }
 value() { sed -nE "s/.* $1=([0-9.]+).*/\1/p" <<<"$RESULT"; }
 check() { # name, value, comparison, limit
-  if awk -v v="$2" -v l="$4" "BEGIN { exit !(v $3 l) }"; then
+  # A benchmark that printed an error has no value; an empty one must not pass a "<=" check.
+  if [[ -n "$2" ]] && awk -v v="$2" -v l="$4" "BEGIN { exit !(v $3 l) }"; then
     echo "  ok   $1 = $2 (limit $3 $4)"
   else
-    echo "  FAIL $1 = $2 (limit $3 $4)" >&2; failures=$((failures + 1))
+    echo "  FAIL $1 = ${2:-no value} (limit $3 $4)" >&2; failures=$((failures + 1))
   fi
 }
 
@@ -66,8 +71,16 @@ for target in tasks goal; do
     check "$target scroll hitch ms/s" "$(value hitch_ms_per_s)" "<=" "$max_hitch"
   fi
 done
-if run --search-benchmark "Work 42-"; then
-  check "search typing total ms" "$(value total_ms)" "<=" "$max_search"
+best=""
+measured=1
+for attempt in 1 2 3; do
+  run --search-benchmark "Work 42-" || { measured=0; break; }
+  total=$(value total_ms)
+  if [[ -n "$total" ]] && { [[ -z "$best" ]] || (( total < best )); }; then best="$total"; fi
+  if [[ -n "$best" ]] && (( best <= max_search )); then break; fi
+done
+if (( measured )); then
+  check "search typing total ms, fastest of $attempt" "$best" "<=" "$max_search"
 fi
 
 if (( failures > 0 )); then echo "$failures benchmark check(s) failed" >&2; exit 1; fi

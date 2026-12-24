@@ -1,6 +1,6 @@
 import Foundation
 
-enum ActivityProvenance: String, Codable, Sendable { case measured, manual, corrected }
+enum ActivityProvenance: String, Codable, Sendable { case measured, manual, corrected, detected }
 struct DailyAllocation: Identifiable, Equatable, Codable, Sendable {
     let id: UUID
     let sessionID: UUID
@@ -18,6 +18,17 @@ struct TaskAppearance: Codable, Equatable, Sendable {
     var normalized: Self { Self(symbol: symbol.flatMap { Self.symbols.contains($0) ? $0 : nil }, tint: tint.flatMap { Self.tints.contains($0) ? $0 : nil }) }
 }
 
+extension SessionOrigin {
+    /// How this kind of session records time until someone edits it.
+    var provenance: ActivityProvenance {
+        switch self {
+        case .timer: .measured
+        case .manual: .manual
+        case .detected: .detected
+        }
+    }
+}
+
 extension WorkSession {
     func validateAllocation() throws {
         guard let allocations else { return }
@@ -25,7 +36,7 @@ extension WorkSession {
         var keys = Set<String>(), ids = Set<UUID>(), sum: Int64 = 0
         for value in allocations {
             guard value.sessionID == id, value.milliseconds >= 0,
-                  (origin == .manual ? value.provenance != .measured : value.provenance != .manual),
+                  value.provenance == .corrected || value.provenance == origin.provenance,
                   TimeZone(identifier: value.timeZoneID) != nil, ids.insert(value.id).inserted,
                   keys.insert("\(value.day.year)-\(value.day.month)-\(value.day.day):\(value.timeZoneID)").inserted else { throw DataError.invalidSnapshot }
             _ = try value.day.date(calendar: LocalDay.calendar(timeZone: TimeZone(identifier: value.timeZoneID)!))
@@ -80,7 +91,7 @@ struct ActivitySummary {
                 }
             } else if session.accumulatedMilliseconds > 0 {
                 let day = session.legacyDay ?? LocalDay(session.startedAt, calendar: legacyCalendar)
-                days[day, default: []].append(Entry(id: session.id, sessionID: session.id, taskID: session.taskID, goalID: session.goalIDAtStart, startedAt: session.startedAt, milliseconds: session.accumulatedMilliseconds, provenance: session.durationEditedAt != nil ? .corrected : (session.origin == .manual ? .manual : nil), legacy: session.origin != .manual))
+                days[day, default: []].append(Entry(id: session.id, sessionID: session.id, taskID: session.taskID, goalID: session.goalIDAtStart, startedAt: session.startedAt, milliseconds: session.accumulatedMilliseconds, provenance: session.durationEditedAt != nil ? .corrected : (session.origin == .timer ? nil : session.origin.provenance), legacy: session.origin == .timer))
             }
         }
         for day in Array(days.keys) { days[day]!.sort { $0.startedAt == $1.startedAt ? $0.id.uuidString < $1.id.uuidString : $0.startedAt < $1.startedAt } }

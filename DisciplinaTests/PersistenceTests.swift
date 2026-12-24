@@ -432,6 +432,28 @@ struct PersistenceTests {
         #expect(restored.sessions.first?.taskID == taskID)
     }
 
+    @Test func detectedSessionsPersistAcrossReopening() throws {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let location = try StoreLocation(root: root)
+        let start = Date(timeIntervalSince1970: 1_700_000_000)
+        let saved: [WorkSession]
+        do {
+            let persistence = try location.open()
+            let repo = SwiftDataTaskRepository(context: persistence.container.mainContext)
+            let store = TaskStore(service: TaskService(repository: repo))
+            #expect(store.create(title: "Focus"))
+            let block = UntrackedBlock(start: start, end: start + 1800, apps: [.init(bundleID: "xcode", seconds: 1500)])
+            #expect(store.addDetected(taskID: try #require(store.items.first?.id), block: block))
+            saved = store.sessions
+        }
+        let reopened = try location.open()
+        let state = try SwiftDataTaskRepository(context: reopened.container.mainContext).snapshot()
+        try state.validate()
+        #expect(state.sessions == saved)
+        #expect(state.sessions.first?.origin == .detected)
+    }
+
     @Test func keepIdleTimeWorksAgainstTheRealStore() throws {
         let persistence = try PersistenceController(inMemory: true)
         let repo = SwiftDataTaskRepository(context: persistence.container.mainContext)

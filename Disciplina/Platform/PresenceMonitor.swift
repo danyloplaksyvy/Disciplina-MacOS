@@ -3,8 +3,8 @@ import CoreGraphics
 import Observation
 
 /// Watches keyboard/mouse idleness and the frontmost app to pause idle timers and suggest starting one.
-/// It reads only seconds since the last input and the frontmost app's bundle identifier; nothing is recorded
-/// apart from which task was last timed in each app.
+/// It reads only seconds since the last input and the frontmost app's bundle identifier. It remembers which task
+/// was last timed in each app, and `UntrackedTime` logs the apps used while no timer runs.
 @MainActor @Observable
 final class PresenceMonitor {
     struct Nudge: Equatable {
@@ -27,6 +27,8 @@ final class PresenceMonitor {
     private(set) var nudge: Nudge?
     /// The timer was paused for idleness and the person has not chosen Resume or Keep yet.
     private(set) var idle: IdleTrim?
+    /// App use without a timer, to review and assign.
+    let untracked: UntrackedTime
 
     @ObservationIgnored private var policy: PresencePolicy
     @ObservationIgnored private weak var store: TaskStore?
@@ -48,7 +50,8 @@ final class PresenceMonitor {
     init(store: TaskStore, notifications: NotificationService, defaults: UserDefaults = .standard,
          idleSeconds: @escaping () -> Double = PresenceMonitor.systemIdleSeconds,
          frontmost: @escaping () -> String? = { NSWorkspace.shared.frontmostApplication?.bundleIdentifier },
-         now: @escaping () -> Date = Date.init, secondsMode: Bool = PresenceMonitor.secondsMode) {
+         now: @escaping () -> Date = Date.init, secondsMode: Bool = PresenceMonitor.secondsMode, usageFile: URL? = nil) {
+        untracked = UntrackedTime(file: usageFile, unit: secondsMode ? 1 : 60)
         self.store = store
         self.now = now
         interval = secondsMode ? .seconds(1) : .seconds(5)
@@ -89,6 +92,7 @@ final class PresenceMonitor {
         loop?.cancel(); loop = nil
         if let wakeObserver { NSWorkspace.shared.notificationCenter.removeObserver(wakeObserver) }
         wakeObserver = nil
+        untracked.flush()
         clearNudge()
         clearIdle()
     }
@@ -96,6 +100,7 @@ final class PresenceMonitor {
     func wake() {
         wokeAt = now()
         policy.reset()
+        untracked.wake()
     }
 
     func update(_ value: PresenceSettings) {
@@ -117,12 +122,11 @@ final class PresenceMonitor {
         let date = now()
         var idle = idleSeconds()
         if let wokeAt { idle = min(idle, max(0, date.timeIntervalSince(wokeAt))) }
-        let events = policy.observe(PresenceSample(date: date, idleSeconds: idle,
-                                                   frontmostBundleID: frontmost(), runningTaskID: running))
+        let sample = PresenceSample(date: date, idleSeconds: idle, frontmostBundleID: frontmost(), runningTaskID: running)
+        untracked.observe(sample, settings: settings)
+        let events = policy.observe(sample)
         for event in events { handle(event, store: store) }
-        if policy.memory != memory {
-            defaults.set(policy.memory.mapValues(\.uuidString), forKey: Self.memoryKey)
-        }
+        if policy.memory != memory { saveMemory() }
         // The suggested task may have been completed or deleted meanwhile.
         if let nudge, let id = nudge.taskID, !store.items.contains(where: { $0.id == id && !$0.isCompleted }) {
             showNudge(bundleID: nudge.bundleID, store: store)
@@ -161,6 +165,31 @@ final class PresenceMonitor {
 
     private func title(_ id: UUID, store: TaskStore) -> String {
         store.items.first { $0.id == id }?.title ?? "your task"
+    }
+
+    private func saveMemory() { defaults.set(policy.memory.mapValues(\.uuidString), forKey: Self.memoryKey) }
+
+    // MARK: Untracked time
+
+    func untrackedBlocks(on day: LocalDay) -> [UntrackedBlock] {
+        guard let store else { return [] }
+        return untracked.blocks(on: day, store: store, settings: settings)
+    }
+
+    func suggestion(for block: UntrackedBlock) -> TodoItem? {
+        guard let store else { return nil }
+        return NudgeSuggestion.pick(bundleID: block.apps.first?.bundleID, memory: policy.memory, items: store.items,
+                                    plannedToday: store.dailyPlan.today, inProgress: store.inProgress)
+    }
+
+    /// Records the block on the task and remembers the choice for the block's main app.
+    @discardableResult func assign(_ block: UntrackedBlock, to taskID: UUID) -> Bool {
+        guard let store, store.addDetected(taskID: taskID, block: block) else { return false }
+        if let app = block.apps.first {
+            policy.learn(app: app.bundleID, task: taskID)
+            saveMemory()
+        }
+        return true
     }
 
     // MARK: Actions
