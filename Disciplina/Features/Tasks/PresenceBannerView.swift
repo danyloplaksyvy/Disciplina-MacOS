@@ -85,6 +85,12 @@ struct PresenceSettingsSection: View {
                 Stepper("After \(presence.settings.nudgeMinutes) \(presence.unitName) of activity",
                         value: binding(\.nudgeMinutes), in: PresenceSettings.nudgeRange, step: 5)
             }
+            Toggle("Suggest what to do next once a day", isOn: binding(\.dailyAdvice))
+                .accessibilityIdentifier("daily-advice-toggle")
+            Text("One notification with the top recommendation from Overview, after 10 minutes of use and not before 6:00.").font(.caption)
+            if !presence.advice.history.entries.isEmpty {
+                Button("Show Hidden Recommendations Again") { presence.advice.showHidden() }
+            }
             TrialSettingsView(presence: presence)
             LabeledContent("Excluded apps") {
                 Menu("Add App") {

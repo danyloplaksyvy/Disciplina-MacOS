@@ -27,8 +27,9 @@ private struct MilestoneEditorRequest: Identifiable { let id = UUID(); var miles
 
 struct GoalsView: View {
     let store: TaskStore
-    @State private var selectedGoal: UUID?
-    @State private var selectedTask: UUID?
+    let route: MainRoute
+    private var selectedGoal: UUID? { get { route.goalID } nonmutating set { route.goalID = newValue } }
+    private var selectedTask: UUID? { get { route.goalTaskID } nonmutating set { route.goalTaskID = newValue } }
     @State private var showArchived = false
     @State private var editor: GoalEditorRequest?
     @Environment(\.accessibilityReduceMotion) private var reduceMotion

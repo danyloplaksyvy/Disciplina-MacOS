@@ -18,6 +18,12 @@ Deleted tasks remain in Settings → Data & Recovery until explicitly deleted pe
 
 Build artifacts are available only after the build and unit-test job passes. See [validation status](docs/VALIDATION.md) before treating a build as beta-ready.
 
+## Overview and recommendations — v1.7.0
+
+The app opens on **Overview**: today’s plan and time, up to three recommendations, each active goal’s pace, and this week next to the same point last week. Pace compares finished milestones with the time used until the target date and treats milestones as equally large. Recommendations come from fixed rules, each with its reason and a button that acts on it. **Not Now** hides one for 7 days, and a kind you dismiss three times without using it stays away for 30 days.
+
+Once a day, after 10 minutes of use and not before 6:00, one notification carries the top recommendation. Turn it off in **Settings › Activity**. **Activity › Weekly Review** starts with a summary of what moved, what stood still and what to put first next week.
+
 ## Goals and progress — v1.1.0
 
 Open **Goals** in the main window to define an outcome, success criterion, optional target date, and milestones. Milestone completion determines progress; marking a goal achieved is a separate action. Archive preserves all history and can be reversed. Achieved and archived goals remain editable.
@@ -44,7 +50,7 @@ Filtering keeps the selected task’s details open and explains when its row is 
 
 Drag any task by its row body to any visible place in the list. The row lifts, a faded copy stays in its original place, and the rows around the pointer move apart to show exactly where it will land. Hold near the top or bottom edge to scroll; the closer to the edge, the faster. Hover over a collapsed date for a moment to expand it. Dropping into a status group sets that status: into Completed completes the task, and a completed task dropped among unfinished work reopens. Dropping into another date's group plans the task for that date. Esc cancels a drag, releasing outside the list does nothing, and Command-Z undoes the last move. Goal milestones, a goal's related tasks and the menu bar list drag the same way. The order you choose is kept everywhere a task appears. **Move Up/Down** and **Move to** in the row menu offer the same moves from the keyboard. Removing a task’s plan returns it to its creation-date group and keeps its recorded work. New recurring occurrences join Today automatically.
 
-Storage uses schema V9 and JSON backup format 9. Backup formats 1–5 restore without planning assignments, formats 1–6 restore with tasks unclassified, and formats 1–7 restore without manual list order. See [activity trial notes](docs/V1.6.0-IMPLEMENTATION.md), [untracked time notes](docs/V1.5.0-IMPLEMENTATION.md), [idle pause and reminder notes](docs/V1.4.0-IMPLEMENTATION.md), [drag-and-drop notes](docs/V1.3.0-IMPLEMENTATION.md), [implementation notes](docs/V1.2.0-IMPLEMENTATION.md) and [validation evidence](docs/VALIDATION.md).
+Storage uses schema V9 and JSON backup format 9. Backup formats 1–5 restore without planning assignments, formats 1–6 restore with tasks unclassified, and formats 1–7 restore without manual list order. See [overview and recommendation notes](docs/V1.7.0-IMPLEMENTATION.md), [activity trial notes](docs/V1.6.0-IMPLEMENTATION.md), [untracked time notes](docs/V1.5.0-IMPLEMENTATION.md), [idle pause and reminder notes](docs/V1.4.0-IMPLEMENTATION.md), [drag-and-drop notes](docs/V1.3.0-IMPLEMENTATION.md), [implementation notes](docs/V1.2.0-IMPLEMENTATION.md) and [validation evidence](docs/VALIDATION.md).
 
 ## Shortcuts and Siri
 

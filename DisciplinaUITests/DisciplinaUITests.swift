@@ -222,6 +222,55 @@ final class DisciplinaUITests: XCTestCase {
         settings.name = "trial-settings"; settings.lifetime = .keepAlways; add(settings)
     }
 
+    func testOverviewOpensFirstAndItsAdviceWorks() {
+        app.terminate()
+        app.launchArguments = ["--ui-testing", "--seed-overview", "--open-default-page"]
+        app.launch()
+        XCTAssertTrue(app.staticTexts["overview-heading"].waitForExistence(timeout: 15))
+        let pane = app.scrollViews["overview"]
+        func reveal(_ element: XCUIElement) {
+            XCTAssertTrue(element.waitForExistence(timeout: 5))
+            for _ in 0..<12 where !element.isHittable { pane.scroll(byDeltaX: 0, deltaY: -120) }
+            XCTAssertTrue(element.isHittable, "pane=\(pane.frame) element=\(element.frame)")
+        }
+        func attach(_ name: String) {
+            let shot = XCTAttachment(screenshot: app.windows.firstMatch.screenshot())
+            shot.name = name; shot.lifetime = .keepAlways; add(shot)
+        }
+        attach("overview")
+        XCTAssertTrue(app.staticTexts["0 of 1 planned task done"].exists)
+
+        // The course is behind, so its open task is offered first. Planning it settles that advice.
+        let plan = app.buttons["advice-plan"].firstMatch
+        XCTAssertTrue(app.staticTexts["Plan “Read the Generics chapter” for today"].waitForExistence(timeout: 5))
+        reveal(plan); plan.click()
+        XCTAssertTrue(plan.waitForNonExistence(timeout: 5))
+        XCTAssertTrue(app.staticTexts["0 of 2 planned tasks done"].waitForExistence(timeout: 5))
+
+        let undated = app.staticTexts["Set a target date for “Find a new job”"]
+        XCTAssertTrue(undated.exists)
+        let dismiss = app.buttons["Not now: Set a target date for “Find a new job”"]
+        reveal(dismiss); dismiss.click()
+        XCTAssertTrue(undated.waitForNonExistence(timeout: 5))
+        attach("overview-after")
+
+        let goal = app.buttons.matching(identifier: "overview-goal").firstMatch
+        reveal(goal); goal.click()
+        XCTAssertTrue(app.scrollViews["goal-details"].waitForExistence(timeout: 5))
+    }
+
+    func testOverviewOpensTheWeeklyReview() {
+        app.terminate()
+        app.launchArguments = ["--ui-testing", "--seed-overview", "--open-default-page"]
+        app.launch()
+        let link = app.buttons["overview-weekly-review"]
+        XCTAssertTrue(link.waitForExistence(timeout: 15))
+        link.click()
+        XCTAssertTrue(app.staticTexts["review-total"].waitForExistence(timeout: 5))
+        let shot = XCTAttachment(screenshot: app.windows.firstMatch.screenshot())
+        shot.name = "weekly-story"; shot.lifetime = .keepAlways; add(shot)
+    }
+
     /// Scrolls Activity straight down to a trial button. On a small screen, such as CI's
     /// 1024×768, they start below the fold, and XCTest's own diagonal scroll barely moves the page.
     private func revealInActivity(_ button: XCUIElement) {
