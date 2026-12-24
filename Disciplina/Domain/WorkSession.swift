@@ -51,6 +51,7 @@ struct TaskSnapshot: Equatable, Codable, Sendable {
     var series: [RecurrenceSeries] = []
     var goals: [Goal] = []
     var milestones: [Milestone] = []
+    var goalEntries: [GoalEntry] = []
 
     @MainActor func validate() throws {
         guard Set(tasks.map(\.id)).count == tasks.count,

@@ -27,7 +27,10 @@ final class TaskService {
         let title = try Self.validatedTitle(title)
         let date = now()
         var state = try repository.snapshot()
-        let item = TodoItem(id: makeID(), title: title, createdAt: date, updatedAt: date, completedAt: nil, goalID: goalID, taskType: type)
+        // "120 Push-ups" in a number goal starts with that amount; it can be changed with the task's goal.
+        let isNumber = goalID != nil && state.goals.first { $0.id == goalID }?.measure?.kind == .number
+        let item = TodoItem(id: makeID(), title: title, createdAt: date, updatedAt: date, completedAt: nil, goalID: goalID, taskType: type,
+                            goalAmount: isNumber ? TitleNumber.leading(title)?.value : nil)
         state.tasks.append(item)
         state.appendToPlan(id: item.id, day: LocalDay(date, calendar: calendar))
         try repository.commit(state)

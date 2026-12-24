@@ -62,7 +62,7 @@ struct PersistenceTests {
         try repo.delete(id: id)
         let reopened = try PersistenceController(url: url)
         #expect(try SwiftDataTaskRepository(context: reopened.container.mainContext).fetchAll().isEmpty)
-        #expect(TaskMigrationPlan.schemas.count == 9)
+        #expect(TaskMigrationPlan.schemas.count == 10)
     }
     @Test(arguments: [0, 2, 1000]) func migratesRealV1StoreAndKeepsOriginal(count: Int) throws {
         let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
@@ -333,6 +333,53 @@ struct PersistenceTests {
         #expect(try SwiftDataTaskRepository(context: reopened.container.mainContext).snapshot() == saved)
         let restored = try BackupDocument.decode(BackupDocument(snapshot: saved).encode()).validatedSnapshot()
         #expect(restored == saved)
+    }
+
+    @Test func migratesV9AndPersistsGoalProgress() throws {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let location = try StoreLocation(root: root), original = try location.newURL()
+        let date = Date(timeIntervalSince1970: 1_790_000_000)
+        let goal = Goal(id: UUID(), title: "300 Squats", successCriteria: "Done", targetDay: LocalDay(date).adding(20), createdAt: date, updatedAt: date)
+        let step = Milestone(id: UUID(), goalID: goal.id, title: "100", sortOrder: 0, createdAt: date, updatedAt: date, completedAt: date)
+        let last = Milestone(id: UUID(), goalID: goal.id, title: "300", sortOrder: 1, createdAt: date, updatedAt: date)
+        let task = TodoItem(id: UUID(), title: "50 squats", createdAt: date, updatedAt: date, completedAt: nil, status: .inProgress, goalID: goal.id, taskType: .work, listOrder: 4)
+        let session = WorkSession(id: UUID(), taskID: task.id, startedAt: date, accumulatedMilliseconds: 5_000, lastCheckpointAt: date, goalIDAtStart: goal.id)
+        let schema = Schema(versionedSchema: TaskSchemaV9.self)
+        let old = try ModelContainer(for: schema, configurations: [ModelConfiguration(schema: schema, url: original, cloudKitDatabase: .none)])
+        old.mainContext.insert(TaskSchemaV9.TaskRecord(task)); old.mainContext.insert(TaskSchemaV9.SessionRecord(session))
+        old.mainContext.insert(try TaskSchemaV9.GoalRecord(goal))
+        for item in [step, last] { old.mainContext.insert(try TaskSchemaV9.MilestoneRecord(item)) }
+        try old.mainContext.save()
+        let manifest = root.appendingPathComponent("Disciplina-store.json")
+        let bytes = try JSONSerialization.data(withJSONObject: ["directory": original.deletingLastPathComponent().lastPathComponent, "schemaVersion": 9])
+        try bytes.write(to: manifest)
+
+        // A failure just before the switch leaves the old database in use.
+        #expect(throws: (any Error).self) { try location.open { throw CocoaError(.fileWriteOutOfSpace) } }
+        #expect(try Data(contentsOf: manifest) == bytes)
+
+        let migrated = try location.open()
+        #expect(migrated.url != original)
+        #expect(try FileManager.default.contentsOfDirectory(atPath: root.appendingPathComponent("Disciplina Backups").path).contains { $0.hasSuffix(".store") })
+        let repo = SwiftDataTaskRepository(context: migrated.container.mainContext)
+        let before = try repo.snapshot()
+        #expect(before.goals == [goal] && before.tasks == [task] && before.sessions == [session] && before.goalEntries.isEmpty)
+        #expect(Set(before.milestones.map(\.id)) == [step.id, last.id])
+
+        let service = GoalService(repository: repo, now: { date.addingTimeInterval(60) })
+        try service.convert(goalID: goal.id, target: 300, unit: "squats", period: .once, weekdays: [1, 2, 3, 5, 6, 7], done: 100, taskAmounts: [task.id: 50])
+        try service.addEntry(goalID: goal.id, amount: 25)
+        let saved = try repo.snapshot()
+        #expect(saved.goalEntries.map(\.amount).sorted() == [25, 100] && saved.tasks[0].goalAmount == 50 && saved.goals[0].measure?.unit == "squats")
+        let reopened = try location.open()
+        let again = try SwiftDataTaskRepository(context: reopened.container.mainContext).snapshot()
+        #expect(again.goals == saved.goals && again.tasks == saved.tasks && Set(again.goalEntries.map(\.id)) == Set(saved.goalEntries.map(\.id)))
+        let restored = try location.restore(BackupDocument.decode(BackupDocument(snapshot: saved).encode()).validatedSnapshot(), currentURL: reopened.url)
+        #expect(try SwiftDataTaskRepository(context: restored.container.mainContext).snapshot().goalEntries.count == 2)
+        // Deleting an entry removes its record.
+        try service.deleteEntry(saved.goalEntries[0].id)
+        #expect(try repo.snapshot().goalEntries.count == 1)
     }
 
     @Test func goalsPersistRollbackAndRestoreTogether() throws {

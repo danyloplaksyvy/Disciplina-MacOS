@@ -20,8 +20,9 @@ final class TaskStore {
     }
     private(set) var goals: [Goal] = []
     private(set) var milestones: [Milestone] = []
+    private(set) var goalEntries: [UUID: [GoalEntry]] = [:]
     private(set) var goalProgress = GoalProgressService()
-    private enum DeletedEntry: Equatable { case task(UUID), milestone(Milestone), move(TaskDropAction), milestoneOrder(UUID, [UUID]) }
+    private enum DeletedEntry: Equatable { case task(UUID), milestone(Milestone), goalEntry(GoalEntry), move(TaskDropAction), milestoneOrder(UUID, [UUID]) }
     struct DeletionFeedback: Identifiable {
         let id = UUID()
         let message: String
@@ -76,6 +77,7 @@ final class TaskStore {
         switch entry {
         case .task: return "Undo Delete Task"
         case .milestone: return "Undo Delete Milestone"
+        case .goalEntry: return "Undo Delete Entry"
         case .move, .milestoneOrder: return "Undo Move"
         }
     }
@@ -135,6 +137,7 @@ final class TaskStore {
         if types != activityTypes { activityTypes = types }
         assign(\.goals, snapshot.goals)
         assign(\.milestones, snapshot.milestones)
+        assign(\.goalEntries, Dictionary(grouping: snapshot.goalEntries, by: \.goalID))
         assign(\.sessions, snapshot.sessions)
         assign(\.series, snapshot.series)
         let active = items.filter { !$0.isCompleted }.sorted {
@@ -325,6 +328,11 @@ final class TaskStore {
                 deletionUndo.removeLast()
                 showDeletionFeedback("Restored “\(value.title)”")
             }
+        case .goalEntry(let value):
+            if mutate({ try goalService.restoreEntry(value) }) {
+                deletionUndo.removeLast()
+                showDeletionFeedback("Restored the entry of \(value.day.formatted)")
+            }
         case .move(let inverse):
             deletionUndo.removeLast()
             _ = mutate { try timer.applyDrop(inverse) }
@@ -402,9 +410,9 @@ final class TaskStore {
                                      now: groupingDate, calendar: groupingCalendar)
     }
 
-    @discardableResult func saveGoal(id: UUID?, title: String, criteria: String, targetDay: LocalDay?) -> UUID? {
+    @discardableResult func saveGoal(id: UUID?, title: String, criteria: String, targetDay: LocalDay?, measurement: GoalService.Measurement? = nil, taskAmounts: [UUID: Int] = [:]) -> UUID? {
         var result: UUID?
-        let saved = mutate { result = try goalService.save(id: id, title: title, criteria: criteria, targetDay: targetDay) }
+        let saved = mutate { result = try goalService.save(id: id, title: title, criteria: criteria, targetDay: targetDay, measurement: measurement, taskAmounts: taskAmounts) }
         return saved ? result : nil
     }
     /// Creates a goal and its milestones in one commit, so a failure leaves nothing behind.
@@ -441,6 +449,38 @@ final class TaskStore {
             showDeletionFeedback("Deleted “\(deleted.title)”", entry: entry)
         }
         return saved
+    }
+    /// The current state of a number goal or habit; nil for a milestone goal.
+    func measureProgress(_ goal: Goal) -> MeasureProgress? {
+        MeasureProgress(goal: goal, entries: goalEntries[goal.id] ?? [], today: today, firstWeekday: Calendar.current.firstWeekday)
+    }
+    @discardableResult func addGoalEntry(_ goalID: UUID, amount: Int, day: LocalDay? = nil) -> Bool {
+        mutate { try goalService.addEntry(goalID: goalID, amount: amount, day: day) }
+    }
+    @discardableResult func editGoalEntry(_ id: UUID, amount: Int, day: LocalDay) -> Bool {
+        mutate { try goalService.editEntry(id, amount: amount, day: day) }
+    }
+    @discardableResult func deleteGoalEntry(_ id: UUID) -> Bool {
+        var deleted: GoalEntry?
+        let saved = mutate { deleted = try goalService.deleteEntry(id) }
+        if saved, let deleted {
+            let entry = DeletedEntry.goalEntry(deleted)
+            deletionUndo.append(entry)
+            showDeletionFeedback("Deleted the entry of \(deleted.day.formatted)", entry: entry)
+        }
+        return saved
+    }
+    @discardableResult func setHabit(_ goalID: UUID, done: Bool, day: LocalDay? = nil) -> Bool {
+        mutate { try goalService.setHabit(goalID: goalID, done: done, day: day) }
+    }
+    @discardableResult func convertGoal(_ goalID: UUID, details: GoalService.Details? = nil, target: Int, unit: String, period: GoalMeasure.Period, weekdays: [Int], done: Int, taskAmounts: [UUID: Int] = [:]) -> Bool {
+        mutate {
+            try goalService.convert(goalID: goalID, details: details, target: target, unit: unit, period: period, weekdays: weekdays, done: done, taskAmounts: taskAmounts)
+        }
+    }
+    /// Links a task to a goal together with what completing it adds.
+    @discardableResult func setGoal(taskID: UUID, goalID: UUID?, amount: Int?) -> Bool {
+        mutate { try timer.setGoal(taskID: taskID, goalID: goalID, amount: amount) }
     }
     @discardableResult func assignGoal(taskID: UUID, goalID: UUID?) -> Bool {
         mutate { try timer.assignGoal(taskID: taskID, goalID: goalID) }

@@ -7,6 +7,7 @@ final class MemoryRepository: TaskRepository {
     var items: [TodoItem] = []
     var goals: [Goal] = []
     var milestones: [Milestone] = []
+    var goalEntries: [GoalEntry] = []
     var series: [RecurrenceSeries] = []
     var sessions: [WorkSession] = []
     var failFetch = false
@@ -29,10 +30,10 @@ final class MemoryRepository: TaskRepository {
         state.tasks.removeAll { $0.id == id }; state.sessions.removeAll { $0.taskID == id }
         try commit(state)
     }
-    func snapshot() throws -> TaskSnapshot { TaskSnapshot(tasks: try fetchAll(), sessions: sessions, series: series, goals: goals, milestones: milestones) }
+    func snapshot() throws -> TaskSnapshot { TaskSnapshot(tasks: try fetchAll(), sessions: sessions, series: series, goals: goals, milestones: milestones, goalEntries: goalEntries) }
     func commit(_ snapshot: TaskSnapshot) throws {
         try snapshot.validate()
-        try writing(); items = snapshot.tasks; sessions = snapshot.sessions; series = snapshot.series; goals = snapshot.goals; milestones = snapshot.milestones
+        try writing(); items = snapshot.tasks; sessions = snapshot.sessions; series = snapshot.series; goals = snapshot.goals; milestones = snapshot.milestones; goalEntries = snapshot.goalEntries
     }
     private func writing() throws {
         if failWrite { throw CocoaError(.fileWriteOutOfSpace) }

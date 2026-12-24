@@ -171,7 +171,7 @@ import Testing
         #expect(store.saveMilestone(goalID: goal, id: nil, title: "M"))
         let snapshot = try repo.snapshot()
         let document = BackupDocument(snapshot: snapshot)
-        #expect(document.formatVersion == 9)
+        #expect(document.formatVersion == 10)
         #expect(try BackupDocument.decode(document.encode()).validatedSnapshot() == snapshot)
         for version in 1...3 {
             var json = try #require(JSONSerialization.jsonObject(with: document.encode()) as? [String: Any])

@@ -167,6 +167,9 @@ final class AppDependencies {
             if testing && ProcessInfo.processInfo.arguments.contains("--seed-overview") {
                 try SwiftDataTaskRepository(context: persistence.container.mainContext).commit(Self.overviewDemo())
             }
+            if testing && ProcessInfo.processInfo.arguments.contains("--seed-goal-types") {
+                try SwiftDataTaskRepository(context: persistence.container.mainContext).commit(Self.goalTypesDemo())
+            }
             if testing && ProcessInfo.processInfo.arguments.contains("--seed-trial"), let location {
                 let now = Date(), task = try SwiftDataTaskRepository(context: persistence.container.mainContext).snapshot().tasks.first
                 func entry(_ minutes: Double, _ app: String, _ title: String, _ choice: ActivityChoice, sure: Bool) -> TrialEntry {
@@ -222,6 +225,28 @@ final class AppDependencies {
         let app = task("Side project", goal: nil, created: 2, type: nil, minutes: [0: 95, 1: 60, 2: 30])
         _ = task("Chess", goal: nil, created: 2, type: .leisure, minutes: [1: 25])
         snapshot.appendToPlan(id: app, day: today)
+        return snapshot
+    }
+    /// The overview demo with a one-time and a repeating number, a habit, and a goal with weekly time.
+    static func goalTypesDemo(now: Date = Date()) -> TaskSnapshot {
+        var snapshot = overviewDemo(now: now)
+        let today = LocalDay(now), active = [today.ordinal, today.ordinal - 1, today.ordinal - 2, today.ordinal - 4, today.ordinal - 5, today.ordinal - 6].map(LocalDay.weekday)
+        func goal(_ title: String, _ criteria: String, created: Int, target: Int? = nil, measure: GoalMeasure?, weekdays: [Int]? = nil, weekly: Int? = nil, amounts: [Int: Int] = [:]) -> UUID {
+            let date = LocalDay.calendar().date(byAdding: .day, value: -created, to: now)!, id = UUID()
+            snapshot.goals.append(Goal(id: id, title: title, successCriteria: criteria, targetDay: target.map { today.adding($0) }, createdAt: date, updatedAt: date,
+                                       measure: measure, activeDays: weekdays.map { [ActiveDays(from: today, weekdays: $0.sorted())] }, weeklyMinutes: weekly))
+            for (day, amount) in amounts.sorted(by: { $0.key < $1.key }) {
+                snapshot.goalEntries.append(GoalEntry(id: UUID(), goalID: id, amount: amount, day: today.adding(-day), createdAt: now, updatedAt: now))
+            }
+            return id
+        }
+        let pages = goal("Read 1200 pages", "Three books finished", created: 10, target: 20, measure: .number(target: 1200, unit: "pages", start: today.adding(-10)),
+                         amounts: [1: 40, 2: 35, 4: 40, 8: 60])
+        _ = goal("Run every month", "80 km a month", created: 70, measure: .number(target: 80, unit: "km", period: .monthly, start: today.adding(-70)), amounts: [0: 5, 32: 12, 40: 38, 62: 51])
+        _ = goal("Stretch", "Ten minutes, with one rest day", created: 21, measure: .habit(start: today.adding(-21)), weekdays: active, amounts: [1: 1, 2: 1, 4: 1, 5: 1])
+        _ = goal("Learn Spanish", "Hold a conversation", created: 40, measure: nil, weekly: 300)
+        let date = now.addingTimeInterval(-3600)
+        snapshot.tasks.append(TodoItem(id: UUID(), title: "30 pages before bed", createdAt: date, updatedAt: date, completedAt: nil, goalID: pages, taskType: .leisure, goalAmount: 30))
         return snapshot
     }
     #endif

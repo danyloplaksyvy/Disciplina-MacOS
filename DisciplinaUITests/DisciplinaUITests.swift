@@ -551,6 +551,73 @@ final class DisciplinaUITests: XCTestCase {
         let attachment = XCTAttachment(screenshot: app.windows["main"].screenshot())
         attachment.name = "goals-milestones"; attachment.lifetime = .keepAlways; add(attachment)
     }
+    private func expectLabel(_ label: String, file: StaticString = #filePath, line: UInt = #line) {
+        XCTAssertTrue(app.descendants(matching: .any).matching(NSPredicate(format: "label == %@", label)).firstMatch.waitForExistence(timeout: 5), label, file: file, line: line)
+    }
+    private func attachWindow(_ name: String) {
+        let shot = XCTAttachment(screenshot: app.windows.firstMatch.screenshot())
+        shot.name = name; shot.lifetime = .keepAlways; add(shot)
+    }
+    func testNumberGoalCountsTasksAndEntries() {
+        openGoals()
+        app.buttons["New Goal"].click()
+        let sheet = app.sheets.firstMatch
+        XCTAssertTrue(sheet.waitForExistence(timeout: 5))
+        sheet.textFields["goal-title"].click(); sheet.textFields["goal-title"].typeText("Squats")
+        sheet.textViews["goal-criteria"].click(); sheet.textViews["goal-criteria"].typeText("500 done")
+        sheet.radioButtons["Number"].click()
+        sheet.textFields["goal-target"].click(); sheet.textFields["goal-target"].typeText("500")
+        sheet.textFields["goal-unit"].click(); sheet.textFields["goal-unit"].typeText("squats")
+        attachWindow("goal-editor-number")
+        sheet.buttons["Save"].click()
+        let pane = app.scrollViews["goal-details"]
+        XCTAssertTrue(pane.waitForExistence(timeout: 5))
+        expectLabel("0 of 500 squats")
+
+        // Completing a task adds the number in its title, and reopening it takes that back.
+        let field = pane.textFields["new-task"]
+        for _ in 0..<8 where !(field.exists && field.isHittable) { pane.scroll(byDeltaX: 0, deltaY: -150) }
+        field.click(); field.typeText("120 squats\n")
+        XCTAssertTrue(pane.staticTexts["120 squats"].waitForExistence(timeout: 5))
+        goalButton("Complete 120 squats").click()
+        expectLabel("120 of 500 squats")
+        goalButton("Reopen 120 squats").click()
+        expectLabel("0 of 500 squats")
+
+        goalButton("Add progress to Squats").click()
+        let amount = app.textFields["entry-amount"]
+        XCTAssertTrue(amount.waitForExistence(timeout: 5))
+        amount.click(); amount.typeKey("a", modifierFlags: .command); amount.typeText("30")
+        app.buttons["entry-save"].click()
+        expectLabel("30 of 500 squats")
+        attachWindow("goal-number")
+    }
+    func testMilestonesBecomeANumberAndHabitIsTicked() {
+        app.terminate()
+        app.launchArguments = ["--ui-testing", "--seed-goal-types", "--open-default-page"]
+        app.launch()
+        XCTAssertTrue(app.staticTexts["overview-heading"].waitForExistence(timeout: 15))
+        let overview = app.scrollViews["overview"]
+        let tick = app.buttons["Done today: Stretch"]
+        XCTAssertTrue(tick.waitForExistence(timeout: 5))
+        for _ in 0..<15 where !tick.isHittable { overview.scroll(byDeltaX: 0, deltaY: -150) }
+        tick.click()
+        XCTAssertTrue(app.buttons["Clear today for Stretch"].waitForExistence(timeout: 5))
+        attachWindow("overview-goal-types")
+
+        openGoals()
+        app.buttons["Open goal 3000 push-ups this month"].click()
+        goalButton("Measure by Number…").click()
+        let sheet = app.sheets.firstMatch
+        XCTAssertTrue(sheet.waitForExistence(timeout: 5))
+        XCTAssertEqual(sheet.textFields["goal-target"].value as? String, "3000")
+        XCTAssertEqual(sheet.textFields["goal-done"].value as? String, "1800")
+        XCTAssertEqual(sheet.textFields["goal-unit"].value as? String, "push-ups")
+        attachWindow("goal-conversion")
+        sheet.buttons["Save"].click()
+        expectLabel("\(1800.formatted()) of \(3000.formatted()) push-ups")
+        attachWindow("goal-converted")
+    }
     func testGoalMilestonesAndTasksDragToReorder() {
         openGoals(); createGoal("Ship it")
         let pane = app.scrollViews["goal-details"]

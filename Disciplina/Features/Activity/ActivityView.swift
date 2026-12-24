@@ -10,6 +10,7 @@ struct ActivityView: View {
     @State private var taskID: UUID?
     @State private var goalID: UUID?
     @State private var goalEditor = false
+    @State private var editAsNumber = false
     @FocusState private var calendarFocused: Bool
     private var weekly: Bool { route.weekly }
     private var calendar: Calendar {
@@ -38,8 +39,8 @@ struct ActivityView: View {
                 if task.deletedAt == nil { TaskDetailsView(item: task, store: store, close: { taskID = nil }) }
                 else { Text("This task is in Recently Deleted. Its recorded work is retained."); Spacer() }
             } else if let id = goalID, let goal = store.goals.first(where: { $0.id == id }) {
-                GoalDetailView(goal: goal, store: store, edit: { goalEditor = true }, openTask: { taskID = $0 })
-                    .sheet(isPresented: $goalEditor) { GoalEditorView(store: store, goal: goal) { _ in } }
+                GoalDetailView(goal: goal, store: store, edit: { editAsNumber = $0; goalEditor = true }, openTask: { taskID = $0 })
+                    .sheet(isPresented: $goalEditor) { GoalEditorView(store: store, goal: goal, asNumber: editAsNumber) { _ in } }
             } else {
                 Picker("Activity view", selection: Binding(get: { route.weekly }, set: { route.weekly = $0 })) { Text("Calendar").tag(false); Text("Weekly Review").tag(true) }.pickerStyle(.segmented).frame(maxWidth: 360)
                 HStack {
@@ -216,7 +217,7 @@ struct ActivityView: View {
             Text("Current active-goal progress").font(.headline)
             ForEach(store.goals(in: .active)) { goal in
                 Button(goal.title) { goalID = goal.id }
-                if !store.unavailable { GoalProgressView(progress: store.goalProgress.progress[goal.id] ?? .init()) }
+                if !store.unavailable { GoalProgressView(goal: goal, store: store) }
             }
         }.frame(maxWidth: .infinity, alignment: .leading).padding(.top)
     }

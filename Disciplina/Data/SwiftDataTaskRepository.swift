@@ -27,7 +27,8 @@ final class SwiftDataTaskRepository: TaskRepository {
         let series = try context.fetch(FetchDescriptor<SeriesRecord>()).map { try $0.value() }
         return TaskSnapshot(tasks: tasks.map(\.item), sessions: sessions.map(\.item), series: series,
                             goals: try context.fetch(FetchDescriptor<GoalRecord>()).map { try $0.value() },
-                            milestones: try context.fetch(FetchDescriptor<MilestoneRecord>()).map { try $0.value() })
+                            milestones: try context.fetch(FetchDescriptor<MilestoneRecord>()).map { try $0.value() },
+                            goalEntries: try context.fetch(FetchDescriptor<GoalEntryRecord>()).map { try $0.value() })
     }
     func openSession(id: UUID) throws -> WorkSession {
         var descriptor = FetchDescriptor<SessionRecord>(predicate: #Predicate { $0.id == id })
@@ -109,6 +110,15 @@ final class SwiftDataTaskRepository: TaskRepository {
                 if let record = milestonesMap[item.id] {
                     if try record.value() != item { record.payload = try JSONEncoder().encode(item) }
                 } else { context.insert(try MilestoneRecord(item)) }
+            }
+            let entries = try context.fetch(FetchDescriptor<GoalEntryRecord>())
+            let entriesMap = Dictionary(uniqueKeysWithValues: entries.map { ($0.id, $0) })
+            let entriesIDs = Set(snapshot.goalEntries.map(\.id))
+            for record in entries where !entriesIDs.contains(record.id) { context.delete(record) }
+            for item in snapshot.goalEntries {
+                if let record = entriesMap[item.id] {
+                    if try record.value() != item { record.payload = try JSONEncoder().encode(item) }
+                } else { context.insert(try GoalEntryRecord(item)) }
             }
             try save(context)
         } catch { context.rollback(); throw error }
