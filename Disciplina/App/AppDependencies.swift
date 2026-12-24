@@ -58,10 +58,38 @@ final class AppDependencies {
                 exit(EXIT_FAILURE)
             }
         }
+        #if DEBUG
+        if args.contains("--screen-check") { Self.checkScreenReading() }
+        #endif
         IntentBridge.dependencies = self
         AppCoordinator.showMain = { [weak self] in self?.showMain() }
         AppCoordinator.startServices = { [weak self] in self?.startServices() }
     }
+    #if DEBUG
+    /// Reports whether the sandboxed app can read and judge the front window, then quits. Never prints the text.
+    private static func checkScreenReading() -> Never {
+        print("sandboxed=\(ProcessInfo.processInfo.environment["APP_SANDBOX_CONTAINER_ID"] != nil) allowed=\(ScreenReader.isAllowed)")
+        guard ScreenReader.isAllowed || ScreenReader.requestAccess() else { print("permission needed"); exit(2) }
+        guard let target = ScreenReader.frontWindow() else { print("no front window"); exit(3) }
+        print("window found, title length \(target.title.count)")
+        let done = DispatchSemaphore(value: 0), start = Date()
+        Task.detached {
+            do {
+                let result = try await ScreenReader.read(target)
+                print("text length \(result?.text.count ?? -1) in \(String(format: "%.2f", Date().timeIntervalSince(start)))s")
+                if #available(macOS 26, *), let result, JudgeStatus.current == .ready {
+                    // Sample tasks: this only shows that reading and judging work together.
+                    let tasks = ["Write the monthly report", "Learn Spanish"].map { ActivityCandidate(id: UUID(), title: $0) }
+                    let judged = Date(), decision = await ActivityJudge.shared.decide(result, candidates: tasks)
+                    print("judged \(decision.choice.kind.rawValue) sure=\(decision.sure) in \(String(format: "%.1f", Date().timeIntervalSince(judged)))s")
+                }
+            } catch { print("read failed: \(error)") }
+            done.signal()
+        }
+        done.wait()
+        exit(EXIT_SUCCESS)
+    }
+    #endif
     func startServices() {
         #if DEBUG
         if ProcessInfo.processInfo.arguments.contains("--unregister-menu-helper") {
@@ -134,12 +162,16 @@ final class AppDependencies {
                 }
                 try SwiftDataTaskRepository(context: persistence.container.mainContext).commit(snapshot)
             }
-            if testing && ProcessInfo.processInfo.arguments.contains("--seed-untracked"), let location {
-                var log = UsageLog()
-                let now = Date()
-                log.record("com.apple.TextEdit", from: now - 70 * 60, to: now - 40 * 60)
-                log.record("com.apple.Safari", from: now - 25 * 60, to: now - 10 * 60)
-                try JSONEncoder().encode(log).write(to: location.root.appendingPathComponent(UntrackedTime.fileName))
+            if testing && ProcessInfo.processInfo.arguments.contains("--seed-trial"), let location {
+                let now = Date(), task = try SwiftDataTaskRepository(context: persistence.container.mainContext).snapshot().tasks.first
+                func entry(_ minutes: Double, _ app: String, _ title: String, _ choice: ActivityChoice, sure: Bool) -> TrialEntry {
+                    TrialEntry(id: UUID(), start: now - minutes * 60, end: now - (minutes - 8) * 60, bundleID: app, windowTitle: title, choice: choice, sure: sure)
+                }
+                let log = TrialLog(entries: [
+                    entry(40, "com.apple.Safari", "Kotlin coroutines explained - YouTube", ActivityChoice(kind: .task, taskID: task?.id, title: task?.title), sure: true),
+                    entry(30, "com.apple.Safari", "Funny cats compilation - YouTube", .leisure, sure: true),
+                    entry(20, "com.apple.mail", "Lease renewal", ActivityChoice(kind: .newTask, title: "Renew the apartment lease"), sure: false)])
+                try JSONEncoder().encode(log).write(to: location.root.appendingPathComponent(ActivityTrial.fileName))
             }
             #endif
             install(persistence, testing: testing)
@@ -151,6 +183,13 @@ final class AppDependencies {
         } catch {
             startupError = "Disciplina could not open your task database. Your existing data has not been replaced. \(error.localizedDescription)"
         }
+    }
+    /// 1.5.0 logged app use and kept it for 14 days. Nothing writes that log any more, so it goes once it is that old.
+    static func removeOldUsageLog(in root: URL, now: Date = Date()) {
+        let file = root.appendingPathComponent("Disciplina-usage.json")
+        guard let changed = try? file.resourceValues(forKeys: [.contentModificationDateKey]).contentModificationDate,
+              now.timeIntervalSince(changed) > 14 * 86_400 else { return }
+        try? FileManager.default.removeItem(at: file)
     }
     private func install(_ persistence: PersistenceController, testing: Bool = false) {
         ticker?.cancel()
@@ -176,7 +215,7 @@ final class AppDependencies {
             MainActor.assumeIsolated { store?.timer.timeEnvironmentChanged() }
         }
         AppCoordinator.prepareToQuit = { [weak self, weak store] in
-            self?.presence?.untracked.flush()
+            self?.presence?.trial.stop()
             guard let store else { return true }
             guard store.timer.running != nil || store.timer.failure != nil else { return true }
             if store.unavailable { store.reload(); if store.unavailable { return false } }
@@ -189,8 +228,10 @@ final class AppDependencies {
             suite.removePersistentDomain(forName: "Disciplina-presence-testing")
             presenceDefaults = suite
         } else { presenceDefaults = .standard }
+        if let root = location?.root { Self.removeOldUsageLog(in: root) }
         let presence = PresenceMonitor(store: store, notifications: notifications, defaults: presenceDefaults,
-                                       usageFile: location?.root.appendingPathComponent(UntrackedTime.fileName))
+                                       trial: ActivityTrial(store: store, file: location?.root.appendingPathComponent(ActivityTrial.fileName),
+                                                            unit: PresenceMonitor.secondsMode ? 1 : 60))
         presence.openPopover = { [weak self] in self?.menuBar?.open() }
         self.presence = presence
         if !testing || presenceInTests { presence.start() }

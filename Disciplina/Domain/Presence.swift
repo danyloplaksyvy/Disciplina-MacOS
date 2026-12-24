@@ -4,7 +4,6 @@ import Foundation
 struct PresenceSettings: Equatable, Codable, Sendable {
     static let idleRange = 1...60
     static let nudgeRange = 5...60
-    static let retentionRange = 1...30
     static let key = "presenceSettings"
 
     var idlePauseEnabled = true
@@ -13,15 +12,13 @@ struct PresenceSettings: Equatable, Codable, Sendable {
     var nudgeMinutes = 10
     /// While one of these apps is in front there are no reminders and no idle pause.
     var excludedBundleIDs: [String] = []
-    /// Log which app is in front while no timer runs, to review and assign later.
-    var recordUntracked = true
-    var retentionDays = 14
+    /// Trial: judge activity by what is on screen. Off until the person turns it on.
+    var judgeScreen = false
 
     var normalized: Self {
         var value = self
         value.idlePauseMinutes = min(max(idlePauseMinutes, Self.idleRange.lowerBound), Self.idleRange.upperBound)
         value.nudgeMinutes = min(max(nudgeMinutes, Self.nudgeRange.lowerBound), Self.nudgeRange.upperBound)
-        value.retentionDays = min(max(retentionDays, Self.retentionRange.lowerBound), Self.retentionRange.upperBound)
         var seen = Set<String>()
         value.excludedBundleIDs = excludedBundleIDs.filter { !$0.isEmpty && seen.insert($0).inserted }
         return value
@@ -47,8 +44,7 @@ extension PresenceSettings {
         nudgeEnabled = try values.decodeIfPresent(Bool.self, forKey: .nudgeEnabled) ?? nudgeEnabled
         nudgeMinutes = try values.decodeIfPresent(Int.self, forKey: .nudgeMinutes) ?? nudgeMinutes
         excludedBundleIDs = try values.decodeIfPresent([String].self, forKey: .excludedBundleIDs) ?? excludedBundleIDs
-        recordUntracked = try values.decodeIfPresent(Bool.self, forKey: .recordUntracked) ?? recordUntracked
-        retentionDays = try values.decodeIfPresent(Int.self, forKey: .retentionDays) ?? retentionDays
+        judgeScreen = try values.decodeIfPresent(Bool.self, forKey: .judgeScreen) ?? judgeScreen
     }
 }
 
@@ -161,9 +157,6 @@ struct PresencePolicy: Equatable, Sendable {
 
     /// Withdraws a reminder that was not shown; it fires again while the streak still qualifies.
     mutating func retractNudge() { nudged = false }
-
-    /// The person said which task this app was used for.
-    mutating func learn(app bundleID: String, task taskID: UUID) { memory[bundleID] = taskID }
 
     /// After sleep or a settings change, start counting again from nothing.
     mutating func reset() {

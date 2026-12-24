@@ -70,9 +70,6 @@ struct MainNavigationView: View {
                         visibility = isCompact || !wideSidebarVisible ? .detailOnly : .all
                     }
                 }
-                .onChange(of: presence?.untracked.showRequests ?? 0, initial: true) { _, requests in
-                    if requests > 0 { navigate(.activity) }
-                }
                 #if DEBUG || SEARCH_PROFILING
                 .onReceive(NotificationCenter.default.publisher(for: .benchmarkOpenGoal)) { _ in navigate(.goals) }
                 #endif

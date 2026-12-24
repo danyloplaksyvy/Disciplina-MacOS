@@ -188,51 +188,46 @@ final class DisciplinaUITests: XCTestCase {
 
     // MARK: Drag and drop (seeded long list)
 
-    func testUntrackedTimeIsAssignedAndDismissed() {
+    func testTrialDecisionsAreReviewed() {
         app.terminate()
-        app.launchArguments = ["--ui-testing", "--seed-drag-demo", "--seed-untracked"]
+        app.launchArguments = ["--ui-testing", "--seed-drag-demo", "--seed-trial"]
         app.launch()
         let activity = app.buttons["navigate-activity"]
         XCTAssertTrue(activity.waitForExistence(timeout: 15))
         activity.click()
-        let assign = app.buttons.matching(identifier: "untracked-assign")
-        XCTAssertTrue(assign.firstMatch.waitForExistence(timeout: 10))
-        XCTAssertEqual(assign.count, 2)
+        let right = app.buttons.matching(identifier: "trial-right"), wrong = app.buttons.matching(identifier: "trial-wrong")
+        XCTAssertTrue(right.firstMatch.waitForExistence(timeout: 10))
+        XCTAssertEqual(right.count, 3)
+        XCTAssertFalse(app.descendants(matching: .any)["untracked-section"].exists)
         let before = XCTAttachment(screenshot: app.windows.firstMatch.screenshot())
-        before.name = "untracked-before"; before.lifetime = .keepAlways; add(before)
+        before.name = "trial-before"; before.lifetime = .keepAlways; add(before)
 
-        assign.firstMatch.click()
-        XCTAssertTrue(app.staticTexts["Detected and assigned"].firstMatch.waitForExistence(timeout: 5))
-        XCTAssertEqual(assign.count, 1)
-        app.buttons["untracked-choose"].click()
-        let search = app.textFields["untracked-search"]
-        XCTAssertTrue(search.waitForExistence(timeout: 5))
-        let chooser = XCTAttachment(screenshot: app.windows.firstMatch.screenshot())
-        chooser.name = "untracked-chooser"; chooser.lifetime = .keepAlways; add(chooser)
-        app.typeKey(.escape, modifierFlags: [])
-        XCTAssertTrue(search.waitForNonExistence(timeout: 5))
-        app.buttons["untracked-dismiss"].click()
-        XCTAssertTrue(assign.firstMatch.waitForNonExistence(timeout: 5))
+        // Newest first: the unsure one, then two sure ones.
+        revealInActivity(right.firstMatch)
+        right.firstMatch.click()
+        XCTAssertTrue(app.staticTexts["Right so far: sure 0 of 0, unsure 1 of 1"].waitForExistence(timeout: 5))
+        revealInActivity(wrong.firstMatch)
+        wrong.firstMatch.click()
+        let other = app.buttons["Work without a task"]
+        XCTAssertTrue(other.waitForExistence(timeout: 5))
+        other.click()
+        XCTAssertTrue(app.staticTexts["Right so far: sure 0 of 1, unsure 1 of 1"].waitForExistence(timeout: 5))
+        XCTAssertEqual(right.count, 1)
         let after = XCTAttachment(screenshot: app.windows.firstMatch.screenshot())
-        after.name = "untracked-after"; after.lifetime = .keepAlways; add(after)
+        after.name = "trial-after"; after.lifetime = .keepAlways; add(after)
+
+        app.typeKey(",", modifierFlags: .command)
+        XCTAssertTrue(app.descendants(matching: .any)["trial-toggle"].firstMatch.waitForExistence(timeout: 5))
+        let settings = XCTAttachment(screenshot: app.windows.firstMatch.screenshot())
+        settings.name = "trial-settings"; settings.lifetime = .keepAlways; add(settings)
     }
 
-    func testPopoverOpensUntrackedTimeAndSettingsShowTheLog() {
-        app.terminate()
-        app.launchArguments = ["--ui-testing", "--seed-drag-demo", "--seed-untracked"]
-        app.launch()
-        XCTAssertTrue(app.statusItems.firstMatch.waitForExistence(timeout: 15))
-        app.statusItems.firstMatch.click()
-        let line = app.dialogs["status-panel"].buttons["untracked-today"]
-        XCTAssertTrue(line.waitForExistence(timeout: 5))
-        let popover = XCTAttachment(screenshot: app.dialogs["status-panel"].screenshot())
-        popover.name = "untracked-popover"; popover.lifetime = .keepAlways; add(popover)
-        line.click()
-        XCTAssertTrue(app.staticTexts["activity-heading"].waitForExistence(timeout: 5))
-        XCTAssertTrue(app.buttons["untracked-assign"].firstMatch.waitForExistence(timeout: 5))
-        app.typeKey(",", modifierFlags: .command)
-        let toggle = app.descendants(matching: .any)["untracked-toggle"].firstMatch
-        XCTAssertTrue(toggle.waitForExistence(timeout: 5))
+    /// Scrolls Activity straight down to a trial button. On a small screen, such as CI's
+    /// 1024×768, they start below the fold, and XCTest's own diagonal scroll barely moves the page.
+    private func revealInActivity(_ button: XCUIElement) {
+        let pane = app.scrollViews.containing(.button, identifier: "trial-wrong").firstMatch
+        for _ in 0..<12 where !button.isHittable { pane.scroll(byDeltaX: 0, deltaY: -150) }
+        XCTAssertTrue(button.isHittable, "pane=\(pane.frame) button=\(button.frame)")
     }
 
     private func launchDragDemo() -> XCUIElement {

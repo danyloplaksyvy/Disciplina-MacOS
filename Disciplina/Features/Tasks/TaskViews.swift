@@ -1047,7 +1047,6 @@ struct MenuBarTaskView: View {
                 }
                 StoreErrorView(store: store)
                 if !store.unavailable, let presence { PresenceBannerView(presence: presence, store: store) }
-                if !store.unavailable, let presence { UntrackedTodayButton(presence: presence, store: store, openMain: openMain) }
                 if !store.unavailable, let item = store.featured { featuredTask(item) }
             }.fixedSize(horizontal: false, vertical: true)
             ScrollView {
