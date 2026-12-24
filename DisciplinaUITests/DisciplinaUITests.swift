@@ -263,7 +263,7 @@ final class DisciplinaUITests: XCTestCase {
         app.terminate()
         app.launchArguments = ["--ui-testing", "--seed-overview", "--open-default-page"]
         app.launch()
-        let link = app.buttons["overview-weekly-review"]
+        let link = app.links["overview-weekly-review"]
         XCTAssertTrue(link.waitForExistence(timeout: 15))
         link.click()
         XCTAssertTrue(app.staticTexts["review-total"].waitForExistence(timeout: 5))
