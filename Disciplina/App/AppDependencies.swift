@@ -10,6 +10,8 @@ final class AppDependencies {
     var dataError: String?
     let login = LoginItemService()
     let menuHelper = MenuBarHelperService()
+    let notifications = NotificationService()
+    private(set) var presence: PresenceMonitor?
     private var testingMode = false
     private var simulatedFailureConsumed = false
     private var persistence: PersistenceController?
@@ -28,6 +30,7 @@ final class AppDependencies {
     private var lastAnnouncement: String?
     private var lastDeletionAnnouncementID: UUID?
     var pendingRestore: BackupDocument?
+    private var presenceInTests: Bool { ProcessInfo.processInfo.arguments.contains("--enable-presence") }
     var shortcutUnavailable: Bool { !KeyboardShortcuts.isEnabled(for: .quickCapture) || KeyboardShortcuts.getShortcut(for: .quickCapture) == nil }
 
     /// UI tests pass `--ui-testing`. Xcode-hosted unit tests launch this app with no
@@ -67,6 +70,7 @@ final class AppDependencies {
         }
         #endif
         load()
+        if !testingMode || presenceInTests { notifications.configure() }
         ensureMenu()
         if !testingMode { menuHelper.start() }
         // UI tests use a separate port, so an assistant never reaches a test store by accident.
@@ -170,6 +174,17 @@ final class AppDependencies {
             if store.unavailable { store.reload(); if store.unavailable { return false } }
             return store.pause(.appQuit)
         }
+        presence?.stop()
+        // UI tests opt in with `--enable-presence` and keep its settings apart from the real ones.
+        let presenceDefaults: UserDefaults
+        if testing, let suite = UserDefaults(suiteName: "Disciplina-presence-testing") {
+            suite.removePersistentDomain(forName: "Disciplina-presence-testing")
+            presenceDefaults = suite
+        } else { presenceDefaults = .standard }
+        let presence = PresenceMonitor(store: store, notifications: notifications, defaults: presenceDefaults)
+        presence.openPopover = { [weak self] in self?.menuBar?.open() }
+        self.presence = presence
+        if !testing || presenceInTests { presence.start() }
         observeCalendar()
         store.calendarChanged()
         if menuBar != nil { updateMenuContent() }

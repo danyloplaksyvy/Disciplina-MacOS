@@ -32,6 +32,7 @@ struct SettingsView: View {
                 }
                 if let error = menuHelper.errorMessage { Text(error).foregroundStyle(.red) }
             }
+            if let presence = dependencies.presence { PresenceSettingsSection(presence: presence) }
             if let store = dependencies.store { RecurringTasksSettings(store: store) }
             Section("Data & Recovery") {
                 Button("Export Data…") { dependencies.exportData() }.disabled(dependencies.store == nil)

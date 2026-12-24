@@ -604,9 +604,13 @@ struct MainTaskWindowView: View {
     @State private var listHasFocus = false
     @State private var listFocusToken = 0
     @State private var drag = ReorderDragController()
+    /// The day the list was built for. `store.today` moves on at midnight before `results` is rebuilt,
+    /// and a list mixing the two breaks SwiftUI's diff, after which the window ignores every click.
+    private var today: LocalDay { results.today ?? store.today }
+    private var yesterday: LocalDay { results.yesterday ?? store.yesterday }
     private var visibleIDs: Set<UUID> {
         if store.unavailable { return [] }
-        return results.visibleIDs(today: store.today, collapsedDays: collapsedDays, completedTodayExpanded: completedExpanded,
+        return results.visibleIDs(today: today, collapsedDays: collapsedDays, completedTodayExpanded: completedExpanded,
                                   filtering: query.isActive)
     }
     private var listSelection: Binding<UUID?> {
@@ -683,6 +687,7 @@ struct MainTaskWindowView: View {
             .onChange(of: query) { _, _ in rebuildResults() }
             .onChange(of: store.dayGroups, initial: true) { _, _ in rebuildResults() }
             .onChange(of: store.dailyPlan) { _, _ in rebuildResults() }
+            .onChange(of: store.today) { _, _ in rebuildResults() }
             .onChange(of: store.unavailable) { _, _ in rebuildResults() }
             .onChange(of: store.goals.map(\.id)) { _, ids in
                 if case .goal(let id) = query.goal, !ids.contains(id) { query.goal = .all }
@@ -691,14 +696,14 @@ struct MainTaskWindowView: View {
     private var dateSections: [LocalDay] {
         guard !store.unavailable else { return [] }
         var days = Set(results.groups.map(\.id))
-        days.formUnion(results.plannedDays.keys.filter { $0 != store.today })
-        days.insert(store.yesterday)
+        days.formUnion(results.plannedDays.keys.filter { $0 != today })
+        days.insert(yesterday)
         return days.sorted(by: >)
     }
 
     private var taskList: some View {
         let dates = dateSections
-        let destinations = [store.today] + dates.filter { $0 != store.today }
+        let destinations = [today] + dates.filter { $0 != today }
         let createdByDay = Dictionary(uniqueKeysWithValues: results.groups.map { ($0.id, $0) })
         configureDrag()
         return ScrollViewReader { proxy in
@@ -736,12 +741,14 @@ struct MainTaskWindowView: View {
             .onChange(of: revealPlannedID) { _, id in
                 if let id { proxy.scrollTo(id); revealPlannedID = nil }
             }
+            // A new day regroups every section at once. Build a new list instead of animating the old one into it.
+            .id(today)
+            .transition(.identity)
         }
     }
 
     @ViewBuilder private func todaySection(destinations: [LocalDay]) -> some View {
         if !store.unavailable {
-            let today = store.today
             let plan = results.plannedDays[today]
             let unfinishedZone = DropZone.plan(today, completed: false)
             let completedZone = DropZone.plan(today, completed: true)
@@ -795,12 +802,12 @@ struct MainTaskWindowView: View {
     }
 
     private func datedSection(_ day: LocalDay, created: TaskDayGroup?, destinations: [LocalDay]) -> some View {
-        let plan = day == store.today ? nil : results.plannedDays[day]
-        let title = day == store.today ? "Created today" : day == store.yesterday ? "Yesterday" : day.formatted
+        let plan = day == today ? nil : results.plannedDays[day]
+        let title = day == today ? "Created today" : day == yesterday ? "Yesterday" : day.formatted
         let collapsed = !query.isActive && collapsedDays.contains(day)
         return Section {
             if !collapsed {
-                if day != store.today {
+                if day != today {
                     group("Planned", plan?.unfinished ?? [], zone: .plan(day, completed: false), destinations: destinations)
                     group("Completed planned", plan?.completed ?? [], zone: .plan(day, completed: true), destinations: destinations)
                 }
@@ -808,7 +815,7 @@ struct MainTaskWindowView: View {
                 group("To Do", created?.todo ?? [], zone: .created(day, .todo), destinations: destinations)
                 group("Completed", created?.completed ?? [], zone: .created(day, .completed), destinations: destinations)
                 if created == nil && plan == nil && !query.isActive && drag.slot.map({ $0.zone == .plan(day, completed: false) || $0.zone == .plan(day, completed: true) }) != true {
-                    Text("Drop tasks here to plan for \(day == store.yesterday ? "yesterday" : day.formatted).").foregroundStyle(.secondary)
+                    Text("Drop tasks here to plan for \(day == yesterday ? "yesterday" : day.formatted).").foregroundStyle(.secondary)
                         .frame(maxWidth: .infinity, alignment: .leading)
                         .dropAnchor(.header(day), controller: drag)
                 }
@@ -859,7 +866,7 @@ struct MainTaskWindowView: View {
             guard let plan = dropPlan(source, slot), store.drop(plan.action) else { return false }
             if case .plan(let day, let completed) = plan.slot.zone {
                 collapsedDays.remove(day)
-                if completed && day == store.today { completedExpanded = true }
+                if completed && day == today { completedExpanded = true }
             }
             return true
         }
@@ -871,7 +878,8 @@ struct MainTaskWindowView: View {
     }
 
     private func rebuildResults() {
-        results = TaskListResults(groups: store.dayGroups, plan: store.dailyPlan, query: query, unavailable: store.unavailable)
+        results = TaskListResults(groups: store.dayGroups, plan: store.dailyPlan, query: query, unavailable: store.unavailable,
+                                  today: store.today, yesterday: store.yesterday)
         resultRevision += 1
         if let title = hiddenCreationTitle, query.matches(title: title, status: .todo, goalID: nil) { hiddenCreationTitle = nil }
     }
@@ -978,7 +986,7 @@ struct MainTaskWindowView: View {
         guard anchor == nil || results.canReorder(on: day), store.moveInPlan(id, to: day, before: anchor) else { return false }
         if !store.unavailable {
             collapsedDays.remove(day)
-            if day == store.today, store.completed.contains(where: { $0.id == id }) { completedExpanded = true }
+            if day == today, store.completed.contains(where: { $0.id == id }) { completedExpanded = true }
         }
         return true
     }
@@ -996,6 +1004,7 @@ struct MainTaskWindowView: View {
 struct MenuBarTaskView: View {
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     let store: TaskStore
+    var presence: PresenceMonitor? = nil
     let metrics: PopoverMetrics
     let openMain: () -> Void
     let openSettings: () -> Void
@@ -1037,6 +1046,7 @@ struct MenuBarTaskView: View {
                     }
                 }
                 StoreErrorView(store: store)
+                if !store.unavailable, let presence { PresenceBannerView(presence: presence, store: store) }
                 if !store.unavailable, let item = store.featured { featuredTask(item) }
             }.fixedSize(horizontal: false, vertical: true)
             ScrollView {
