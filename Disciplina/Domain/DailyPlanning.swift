@@ -109,6 +109,9 @@ struct TaskListResults: Equatable {
     private(set) var totalCount = 0
     private var reorderableDays: Set<LocalDay> = []
     let unavailable: Bool
+    /// The days these results were built for, so a view never pairs them with a newer date.
+    let today: LocalDay?
+    let yesterday: LocalDay?
 
     var countLabel: String { unavailable ? "Task results unavailable" : "\(matchedIDs.count) of \(totalCount) tasks" }
     func canReorder(on day: LocalDay) -> Bool { reorderableDays.contains(day) }
@@ -128,8 +131,11 @@ struct TaskListResults: Equatable {
         return visible
     }
 
-    init(groups source: [TaskDayGroup] = [], plan: DailyPlan = DailyPlan(), query: TaskQuery = TaskQuery(), unavailable: Bool = false) {
+    init(groups source: [TaskDayGroup] = [], plan: DailyPlan = DailyPlan(), query: TaskQuery = TaskQuery(), unavailable: Bool = false,
+         today: LocalDay? = nil, yesterday: LocalDay? = nil) {
         self.unavailable = unavailable
+        self.today = today
+        self.yesterday = yesterday
         guard !unavailable else { return }
         let matches = query.project(source)
         totalCount = matches.totalCount
