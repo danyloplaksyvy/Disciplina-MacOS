@@ -203,8 +203,10 @@ final class DisciplinaUITests: XCTestCase {
         before.name = "trial-before"; before.lifetime = .keepAlways; add(before)
 
         // Newest first: the unsure one, then two sure ones.
+        revealInActivity(right.firstMatch)
         right.firstMatch.click()
         XCTAssertTrue(app.staticTexts["Right so far: sure 0 of 0, unsure 1 of 1"].waitForExistence(timeout: 5))
+        revealInActivity(wrong.firstMatch)
         wrong.firstMatch.click()
         let other = app.buttons["Work without a task"]
         XCTAssertTrue(other.waitForExistence(timeout: 5))
@@ -218,6 +220,14 @@ final class DisciplinaUITests: XCTestCase {
         XCTAssertTrue(app.descendants(matching: .any)["trial-toggle"].firstMatch.waitForExistence(timeout: 5))
         let settings = XCTAttachment(screenshot: app.windows.firstMatch.screenshot())
         settings.name = "trial-settings"; settings.lifetime = .keepAlways; add(settings)
+    }
+
+    /// Scrolls Activity straight down to a trial button. On a small screen, such as CI's
+    /// 1024×768, they start below the fold, and XCTest's own diagonal scroll barely moves the page.
+    private func revealInActivity(_ button: XCUIElement) {
+        let pane = app.scrollViews.containing(.button, identifier: "trial-wrong").firstMatch
+        for _ in 0..<12 where !button.isHittable { pane.scroll(byDeltaX: 0, deltaY: -150) }
+        XCTAssertTrue(button.isHittable, "pane=\(pane.frame) button=\(button.frame)")
     }
 
     private func launchDragDemo() -> XCUIElement {
