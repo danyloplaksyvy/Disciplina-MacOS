@@ -723,18 +723,20 @@ final class DisciplinaUITests: XCTestCase {
         XCTAssertEqual(app.statusItems.count, 1)
     }
 
-    /// The task title nearest the middle of a list and its vertical position, once two reads agree.
-    /// Reading every row makes SwiftUI build and measure them, and rows briefly report estimated
-    /// positions while it does, so a single read can be off by several rows.
+    /// The task title nearest the middle of a list and its vertical position.
+    /// The snapshot only finds the title: while it is taken, SwiftUI builds every row, and the list sits several
+    /// rows off until about a second later. Asking for one row, as `assertRow` does, leaves the list in place.
     private func visibleRow(in list: XCUIElement, prefix: String) -> (label: String, y: CGFloat)? {
-        var previous = readVisibleRow(in: list, prefix: prefix)
-        for _ in 0..<10 {
-            Thread.sleep(forTimeInterval: 0.5)
-            let current = readVisibleRow(in: list, prefix: prefix)
-            if let current, let last = previous, current.label == last.label, abs(current.y - last.y) < 1 { return current }
-            previous = current
+        guard let label = readVisibleRow(in: list, prefix: prefix)?.label else { return nil }
+        let row = list.staticTexts[label].firstMatch
+        var y = row.frame.midY, steady = 0
+        for _ in 0..<15 where steady < 3 {
+            Thread.sleep(forTimeInterval: 1)
+            let now = row.frame.midY
+            steady = abs(now - y) < 1 ? steady + 1 : 0
+            y = now
         }
-        return previous
+        return steady < 3 ? nil : (label, y)
     }
 
     /// One snapshot instead of one query per row.
