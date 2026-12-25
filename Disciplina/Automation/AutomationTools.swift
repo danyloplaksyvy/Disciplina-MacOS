@@ -52,6 +52,22 @@ struct AutomationTools {
             guard !titles.isEmpty else { throw AutomationError("Give at least one milestone.") }
             guard store.addMilestones(goalID: id, titles: titles) else { throw failure(store, "Disciplina could not save the milestones.") }
             return ["goal": goal(try existingGoal(id, store), store)]
+        case "add_goal_progress":
+            let id = try args.id("goal_id"), day = try args.day("date", calendar)
+            guard let measure = try existingGoal(id, store).measure else {
+                throw AutomationError("This goal is measured by milestones. Use set_milestone_completed.")
+            }
+            let amount = try args.int("amount")
+            let saved: Bool
+            if measure.kind == .habit {
+                guard amount == nil || amount == 1 else { throw AutomationError("This goal is a habit, so it takes no amount.") }
+                saved = store.setHabit(id, done: true, day: day)
+            } else {
+                guard let amount else { throw AutomationError("“amount” is required for a goal measured by a number.") }
+                saved = store.addGoalEntry(id, amount: amount, day: day)
+            }
+            guard saved else { throw failure(store, "Disciplina could not save the progress.") }
+            return ["goal": goal(try existingGoal(id, store), store)]
         case "set_milestone_completed":
             let id = try args.id("milestone_id")
             guard let milestone = store.milestones.first(where: { $0.id == id }) else {
@@ -137,6 +153,7 @@ struct AutomationTools {
         if let goalID = item.goalID, let goal = store.goals.first(where: { $0.id == goalID }) {
             result["goal_id"] = goalID.uuidString; result["goal"] = goal.title
         }
+        if let amount = item.goalAmount { result["goal_amount"] = amount }
         if let day = item.plannedDay { result["planned_date"] = dayString(day) }
         return result
     }
@@ -151,6 +168,15 @@ struct AutomationTools {
             "tracked_minutes": Int(store.goalTotal(value.id) / 60_000),
         ]
         if let day = value.targetDay { result["target_date"] = dayString(day) }
+        result["measured_by"] = value.measure?.kind.rawValue ?? "milestones"
+        if let progress = store.measureProgress(value) {
+            var details: [String: Any] = ["done": progress.done, "target": progress.target, "done_today": progress.doneToday]
+            if progress.measure.kind == .habit { details["period"] = "week"; details["days_in_a_row"] = progress.streak }
+            else { details["unit"] = progress.measure.unit; details["period"] = ["once": "once", "weekly": "week", "monthly": "month"][progress.measure.period.rawValue] }
+            result["progress"] = details
+        }
+        if value.weekdays != ActiveDays.everyDay { result["active_weekdays"] = value.weekdays.map { calendar.weekdaySymbols[$0 - 1] } }
+        if let minutes = value.weeklyMinutes { result["weekly_target_minutes"] = minutes }
         return result
     }
 

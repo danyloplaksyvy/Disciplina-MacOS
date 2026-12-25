@@ -43,7 +43,7 @@ final class StoreLocation {
                                                         appropriateFor: nil, create: true)
         try FileManager.default.createDirectory(at: self.root, withIntermediateDirectories: true)
     }
-    private static let currentSchemaVersion = 9
+    private static let currentSchemaVersion = 10
     private struct Manifest: Codable { let directory: String; var schemaVersion: Int? = nil }
     func publish(_ url: URL) throws {
         let directory = url.deletingLastPathComponent().lastPathComponent
@@ -79,6 +79,7 @@ final class StoreLocation {
             try DatabaseBackup.copy(from: backup, to: inspection)
             let expected: TaskSnapshot
             switch value.schemaVersion {
+            case 9: expected = try readV9(inspection)
             case 8: expected = try readV8(inspection)
             case 7: expected = try readV7(inspection)
             case 6: expected = try readV6(inspection)
@@ -132,6 +133,7 @@ final class StoreLocation {
         try saved.validate()
         guard saved.goals.sorted(by: { $0.id.uuidString < $1.id.uuidString }) == normalized.goals.sorted(by: { $0.id.uuidString < $1.id.uuidString }),
               saved.milestones.sorted(by: { $0.id.uuidString < $1.id.uuidString }) == normalized.milestones.sorted(by: { $0.id.uuidString < $1.id.uuidString }),
+              saved.goalEntries.sorted(by: { $0.id.uuidString < $1.id.uuidString }) == normalized.goalEntries.sorted(by: { $0.id.uuidString < $1.id.uuidString }),
               saved.series.sorted(by: { $0.id.uuidString < $1.id.uuidString }) == normalized.series.sorted(by: { $0.id.uuidString < $1.id.uuidString }),
               saved.tasks.sorted(by: { $0.id.uuidString < $1.id.uuidString }) == normalized.tasks.sorted(by: { $0.id.uuidString < $1.id.uuidString }),
               saved.sessions.sorted(by: { $0.id.uuidString < $1.id.uuidString }) == normalized.sessions.sorted(by: { $0.id.uuidString < $1.id.uuidString }) else { throw DataError.invalidSnapshot }
@@ -143,6 +145,7 @@ final class StoreLocation {
     private func verify(_ actual: TaskSnapshot, matches expected: TaskSnapshot) throws {
         try actual.validate()
         guard actual.goals.sorted(by: { $0.id.uuidString < $1.id.uuidString }) == expected.goals.sorted(by: { $0.id.uuidString < $1.id.uuidString }), actual.milestones.sorted(by: { $0.id.uuidString < $1.id.uuidString }) == expected.milestones.sorted(by: { $0.id.uuidString < $1.id.uuidString }),
+              actual.goalEntries.sorted(by: { $0.id.uuidString < $1.id.uuidString }) == expected.goalEntries.sorted(by: { $0.id.uuidString < $1.id.uuidString }),
               actual.series.sorted(by: { $0.id.uuidString < $1.id.uuidString }) == expected.series.sorted(by: { $0.id.uuidString < $1.id.uuidString }),
               actual.tasks.sorted(by: { $0.id.uuidString < $1.id.uuidString }) == expected.tasks.sorted(by: { $0.id.uuidString < $1.id.uuidString }),
               actual.sessions.sorted(by: { $0.id.uuidString < $1.id.uuidString }) == expected.sessions.sorted(by: { $0.id.uuidString < $1.id.uuidString }) else { throw DataError.invalidSnapshot }
@@ -267,6 +270,28 @@ final class StoreLocation {
         }
         let series = try container.mainContext.fetch(FetchDescriptor<TaskSchemaV8.SeriesRecord>()).map { try $0.value() }
         let state = TaskSnapshot(tasks: tasks.map(\.item), sessions: sessions.map(\.item), series: series, goals: try container.mainContext.fetch(FetchDescriptor<TaskSchemaV8.GoalRecord>()).map { try $0.value() }, milestones: try container.mainContext.fetch(FetchDescriptor<TaskSchemaV8.MilestoneRecord>()).map { try $0.value() })
+        try state.validate()
+        return state
+    }
+
+    private func readV9(_ url: URL) throws -> TaskSnapshot {
+        let schema = Schema(versionedSchema: TaskSchemaV9.self)
+        let configuration = ModelConfiguration(schema: schema, url: url, cloudKitDatabase: .none)
+        let container = try ModelContainer(for: schema, configurations: [configuration])
+        let tasks = try container.mainContext.fetch(FetchDescriptor<TaskSchemaV9.TaskRecord>())
+        let sessions = try container.mainContext.fetch(FetchDescriptor<TaskSchemaV9.SessionRecord>())
+        guard sessions.allSatisfy({ SessionOrigin(rawValue: $0.originRaw) != nil }),
+              tasks.allSatisfy({ TaskStatus(rawValue: $0.statusRaw) != nil }),
+              sessions.allSatisfy({ $0.endReasonRaw == nil || SessionEndReason(rawValue: $0.endReasonRaw!) != nil }) else { throw DataError.invalidSnapshot }
+        for task in tasks { if let data = task.scheduledDayData { _ = try JSONDecoder().decode(LocalDay.self, from: data) } }
+        for task in tasks { if let data = task.plannedDayData { _ = try JSONDecoder().decode(LocalDay.self, from: data) } }
+        for task in tasks { if let data = task.appearanceData { _ = try JSONDecoder().decode(TaskAppearance.self, from: data) } }
+        for session in sessions {
+            if let data = session.allocationData { _ = try JSONDecoder().decode([DailyAllocation].self, from: data) }
+            if let data = session.legacyDayData { _ = try JSONDecoder().decode(LocalDay.self, from: data) }
+        }
+        let series = try container.mainContext.fetch(FetchDescriptor<TaskSchemaV9.SeriesRecord>()).map { try $0.value() }
+        let state = TaskSnapshot(tasks: tasks.map(\.item), sessions: sessions.map(\.item), series: series, goals: try container.mainContext.fetch(FetchDescriptor<TaskSchemaV9.GoalRecord>()).map { try $0.value() }, milestones: try container.mainContext.fetch(FetchDescriptor<TaskSchemaV9.MilestoneRecord>()).map { try $0.value() })
         try state.validate()
         return state
     }

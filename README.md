@@ -18,9 +18,21 @@ Deleted tasks remain in Settings → Data & Recovery until explicitly deleted pe
 
 Build artifacts are available only after the build and unit-test job passes. See [validation status](docs/VALIDATION.md) before treating a build as beta-ready.
 
+## Daily review that learns — v1.9.0
+
+With **Settings › Activity › Guess what I’m doing from the screen** on, **Activity** shows a **Daily review**: one line per task with its time and windows. **Confirm** saves that time to the task, marked as detected, and can be undone. **Change…** corrects a whole line or a single window, and a suggested task can be created on the spot. Time that a timer already covers is left out. Overview shows how much is left to review. Nothing is saved without a click.
+
+Your answers are remembered per window: after matching answers on two days, a window counts as **Sure** and its screen is no longer read. While a timer runs, window titles, never the screen, teach which task they belong to; a switch turns that off. **Learned windows** in Settings lists everything and can forget it. All of it stays on this Mac and outside backups. The guesses need macOS 26 and Apple Intelligence.
+
+## Number goals, habits and rest days — v1.8.0
+
+A goal is measured by **milestones**, a **number** (3,600 push-ups) or a **habit** (chosen weekdays). A number counts once, up to an optional target date, or starts again from 0 each calendar week or month and keeps earlier results. Any goal can have rest days, which never count as used or missed, and a weekly time target filled by recorded time.
+
+A task linked to a number goal can add an amount when it is completed; reopening it takes the amount back. A number at the start of the title, as in “120 Push-ups”, is suggested. Use **Add** or **Done today** for everything else, on Overview or the goal’s page, where entries can be changed or deleted. **Measure by Number…** turns counting milestones into a number and keeps their dates; the milestones are hidden, not deleted.
+
 ## Overview and recommendations — v1.7.0
 
-The app opens on **Overview**: today’s plan and time, up to three recommendations, each active goal’s pace, and this week next to the same point last week. Pace compares finished milestones with the time used until the target date and treats milestones as equally large. Recommendations come from fixed rules, each with its reason and a button that acts on it. **Not Now** hides one for 7 days, and a kind you dismiss three times without using it stays away for 30 days.
+The app opens on **Overview**: today’s plan and time, up to three recommendations, each active goal’s pace, and this week next to the same point last week. Pace compares progress with the active days used until the target date and treats milestones as equally large. Recommendations come from fixed rules, each with its reason and a button that acts on it. **Not Now** hides one for 7 days, and a kind you dismiss three times without using it stays away for 30 days.
 
 Once a day, after 10 minutes of use and not before 6:00, one notification carries the top recommendation. Turn it off in **Settings › Activity**. **Activity › Weekly Review** starts with a summary of what moved, what stood still and what to put first next week.
 
@@ -50,7 +62,7 @@ Filtering keeps the selected task’s details open and explains when its row is 
 
 Drag any task by its row body to any visible place in the list. The row lifts, a faded copy stays in its original place, and the rows around the pointer move apart to show exactly where it will land. Hold near the top or bottom edge to scroll; the closer to the edge, the faster. Hover over a collapsed date for a moment to expand it. Dropping into a status group sets that status: into Completed completes the task, and a completed task dropped among unfinished work reopens. Dropping into another date's group plans the task for that date. Esc cancels a drag, releasing outside the list does nothing, and Command-Z undoes the last move. Goal milestones, a goal's related tasks and the menu bar list drag the same way. The order you choose is kept everywhere a task appears. **Move Up/Down** and **Move to** in the row menu offer the same moves from the keyboard. Removing a task’s plan returns it to its creation-date group and keeps its recorded work. New recurring occurrences join Today automatically.
 
-Storage uses schema V9 and JSON backup format 9. Backup formats 1–5 restore without planning assignments, formats 1–6 restore with tasks unclassified, and formats 1–7 restore without manual list order. See [overview and recommendation notes](docs/V1.7.0-IMPLEMENTATION.md), [activity trial notes](docs/V1.6.0-IMPLEMENTATION.md), [untracked time notes](docs/V1.5.0-IMPLEMENTATION.md), [idle pause and reminder notes](docs/V1.4.0-IMPLEMENTATION.md), [drag-and-drop notes](docs/V1.3.0-IMPLEMENTATION.md), [implementation notes](docs/V1.2.0-IMPLEMENTATION.md) and [validation evidence](docs/VALIDATION.md).
+Storage uses schema V10 and JSON backup format 10. Versions before 1.8.0 cannot open the new database; going back means restoring a backup made before the upgrade. Backup formats 1–9 restore with every goal measured by milestones. Backup formats 1–5 restore without planning assignments, formats 1–6 restore with tasks unclassified, and formats 1–7 restore without manual list order. See [daily review notes](docs/V1.9.0-IMPLEMENTATION.md), [goal measure notes](docs/V1.8.0-IMPLEMENTATION.md), [overview and recommendation notes](docs/V1.7.0-IMPLEMENTATION.md), [activity trial notes](docs/V1.6.0-IMPLEMENTATION.md), [untracked time notes](docs/V1.5.0-IMPLEMENTATION.md), [idle pause and reminder notes](docs/V1.4.0-IMPLEMENTATION.md), [drag-and-drop notes](docs/V1.3.0-IMPLEMENTATION.md), [implementation notes](docs/V1.2.0-IMPLEMENTATION.md) and [validation evidence](docs/VALIDATION.md).
 
 ## Shortcuts and Siri
 
@@ -60,7 +72,7 @@ The actions run only in a team-signed build; with the default ad-hoc signature S
 
 ## AI assistants (MCP)
 
-Disciplina ships a [Model Context Protocol](https://modelcontextprotocol.io) server inside the app, at `Disciplina.app/Contents/MacOS/disciplina-mcp`. Assistants that support MCP, such as Claude Desktop and Claude Code, can then read and plan your work: get an overview of today, list goals and tasks, create a goal with milestones, add milestones, complete milestones and tasks, plan a task for today, mark tasks as work or leisure, and start or pause the timer. There are no delete tools.
+Disciplina ships a [Model Context Protocol](https://modelcontextprotocol.io) server inside the app, at `Disciplina.app/Contents/MacOS/disciplina-mcp`. Assistants that support MCP, such as Claude Desktop and Claude Code, can then read and plan your work: get an overview of today, list goals and tasks, create a goal with milestones, add milestones, complete milestones and tasks, add progress to number goals and habits, plan a task for today, mark tasks as work or leisure, and start or pause the timer. There are no delete tools.
 
 The server speaks MCP over stdio and relays each call to the running app on a local Mach port; it never opens the database. If Disciplina is not running it starts it in the background, without a window. Nothing leaves the Mac except what you share with the assistant itself. Like Shortcuts, this needs a team-signed build (the port name uses the app group, which carries the team ID).
 

@@ -281,6 +281,7 @@ final class TimerCoordinator {
         guard state.tasks[index].status != status else { return }
         let change: (inout TaskSnapshot, TimeSample) throws -> UUID? = { state, now in
             try state.recurrenceStatusChanged(taskIndex: index, status: status, now: now.date, calendar: self.calendar(), makeID: self.makeID)
+            state.recordGoalProgress(taskIndex: index, completed: status == .completed, now: now.date, calendar: self.calendar(), makeID: self.makeID)
             state.tasks[index].status = status
             // A status change from a button lands at the top of its new group, as before manual order.
             state.tasks[index].listOrder = nil
@@ -306,6 +307,7 @@ final class TimerCoordinator {
         let change: (inout TaskSnapshot, TimeSample) throws -> UUID? = { state, now in
             if let status = newStatus {
                 try state.recurrenceStatusChanged(taskIndex: index, status: status, now: now.date, calendar: self.calendar(), makeID: self.makeID)
+                state.recordGoalProgress(taskIndex: index, completed: status == .completed, now: now.date, calendar: self.calendar(), makeID: self.makeID)
                 state.tasks[index].status = status
                 state.tasks[index].listOrder = nil
                 state.tasks[index].completedAt = status == .completed ? now.date : nil
@@ -350,18 +352,33 @@ final class TimerCoordinator {
         return receipt
     }
 
+    /// A task keeps its amount only while it stays with the same goal.
     func assignGoal(taskID: UUID, goalID: UUID?) throws {
+        guard let task = try repository.snapshot().tasks.first(where: { $0.id == taskID && $0.deletedAt == nil }) else { throw TaskError.notFound }
+        try setGoal(taskID: taskID, goalID: goalID, amount: task.goalID == goalID ? task.goalAmount : nil)
+    }
+
+    /// Links a task and sets what completing it adds. Goals that are not numbers take no amount.
+    func setGoal(taskID: UUID, goalID: UUID?, amount: Int?) throws {
         guard failure == nil else { throw DataError.timerUnavailable }
         var state = try repository.snapshot()
         guard let index = state.tasks.firstIndex(where: { $0.id == taskID && $0.deletedAt == nil }) else { throw TaskError.notFound }
         guard goalID == nil || state.goals.contains(where: { $0.id == goalID }) else { throw GoalError.missing }
-        guard state.tasks[index].goalID != goalID else { return }
+        if let amount { guard (1...GoalMeasure.maximum).contains(amount) else { throw GoalError.invalidAmount } }
+        let amount = state.goals.first { $0.id == goalID }?.measure?.kind == .number ? amount : nil
+        guard state.tasks[index].goalID != goalID else {
+            let before = state
+            state.setGoalAmount(amount, taskIndex: index, now: sample().date, makeID: makeID)
+            if state != before { try repository.commit(state) }
+            return
+        }
         let change: (inout TaskSnapshot, TimeSample) throws -> UUID? = { state, now in
             state.tasks[index].goalID = goalID; state.tasks[index].updatedAt = now.date
             if let seriesID = state.tasks[index].seriesID,
                let s = state.series.firstIndex(where: { $0.id == seriesID && $0.enabled && $0.currentTaskID == taskID }) {
                 state.series[s].futureGoalID = goalID; state.series[s].revision = self.makeID()
             }
+            state.setGoalAmount(amount, taskIndex: index, now: now.date, makeID: self.makeID)
             guard self.running?.taskID == taskID else { return nil }
             let session = self.newSession(for: state.tasks[index], at: now.date)
             state.sessions.append(session)
@@ -387,7 +404,7 @@ final class TimerCoordinator {
             state.detachTask(at: t)
             let id = makeID()
             state.tasks[t].seriesID = id
-            state.series.append(RecurrenceSeries(id: id, title: state.tasks[t].title, weekdays: weekdays.sorted(), currentTaskID: taskID, revision: makeID(), futureGoalID: state.tasks[t].goalID, futureAppearance: state.tasks[t].appearance, futureTaskType: state.tasks[t].taskType))
+            state.series.append(RecurrenceSeries(id: id, title: state.tasks[t].title, weekdays: weekdays.sorted(), currentTaskID: taskID, revision: makeID(), futureGoalID: state.tasks[t].goalID, futureAppearance: state.tasks[t].appearance, futureTaskType: state.tasks[t].taskType, futureGoalAmount: state.tasks[t].goalAmount))
         }
         state.tasks[t].updatedAt = sample().date
         try state.validate(); try repository.commit(state)
@@ -436,19 +453,39 @@ final class TimerCoordinator {
         }
     }
 
-    /// Records time found by the app rather than the timer, with its real start and end. 1.5.0 used it for untracked
-    /// time; nothing in the app calls it now, but such sessions exist and tests need to create them.
-    func addDetected(taskID: UUID, start: Date, end: Date, milliseconds: Int64) throws {
-        guard milliseconds > 0, start.timeIntervalSince1970.isFinite, end > start,
-              Double(milliseconds) <= end.timeIntervalSince(start) * 1000 + 1 else { throw SessionEditError.invalidDuration }
-        try changeSessions(taskID: taskID) { state, _ in
-            var session = WorkSession(id: makeID(), taskID: taskID, startedAt: start, endedAt: end,
-                accumulatedMilliseconds: milliseconds, lastCheckpointAt: end, endReason: .detected, origin: .detected,
-                goalIDAtStart: state.tasks.first { $0.id == taskID }?.goalID, allocations: [])
-            try session.allocate(milliseconds: milliseconds, from: start, calendar: calendar(), makeID: makeID)
-            for index in session.allocations!.indices { session.allocations![index].provenance = .detected }
-            state.sessions.append(session)
+    /// Records time found by the app rather than the timer, with its real start and end. All of it is saved, or nothing.
+    /// Time that another session already covers is refused.
+    @discardableResult func addDetected(taskID: UUID, stretches: [DetectedStretch]) throws -> [UUID] {
+        guard !stretches.isEmpty else { return [] }
+        for part in stretches {
+            guard part.milliseconds > 0, part.start.timeIntervalSince1970.isFinite, part.end > part.start,
+                  Double(part.milliseconds) <= part.end.timeIntervalSince(part.start) * 1000 + 1 else { throw SessionEditError.invalidDuration }
         }
+        var ids: [UUID] = []
+        try changeSessions(taskID: taskID) { state, now in
+            for part in stretches {
+                // Half a second of slack: dates lose precision when stored.
+                guard !state.sessions.contains(where: { $0.origin != .manual && $0.startedAt < part.end - 0.5 && ($0.endedAt ?? now) > part.start + 0.5 }) else { throw SessionEditError.invalidDuration }
+                var session = WorkSession(id: makeID(), taskID: taskID, startedAt: part.start, endedAt: part.end,
+                    accumulatedMilliseconds: part.milliseconds, lastCheckpointAt: part.end, endReason: .detected, origin: .detected,
+                    goalIDAtStart: state.tasks.first { $0.id == taskID }?.goalID, allocations: [])
+                try session.allocate(milliseconds: part.milliseconds, from: part.start, calendar: calendar(), makeID: makeID)
+                for index in session.allocations!.indices { session.allocations![index].provenance = .detected }
+                state.sessions.append(session)
+                ids.append(session.id)
+            }
+        }
+        return ids
+    }
+
+    /// Takes back detected time. Sessions that are gone already are fine.
+    func removeDetected(_ ids: [UUID]) throws {
+        guard failure == nil else { throw DataError.timerUnavailable }
+        var state = try repository.snapshot()
+        let before = state.sessions.count
+        state.sessions.removeAll { $0.origin == .detected && ids.contains($0.id) }
+        guard state.sessions.count != before else { return }
+        try state.validate(); try repository.commit(state)
     }
 
     func sessionForEditing(taskID: UUID, sessionID: UUID) throws -> SessionEditingSnapshot {

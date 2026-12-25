@@ -4,6 +4,7 @@ import SwiftUI
 struct OverviewView: View {
     let store: TaskStore
     let advice: AdviceMonitor
+    let trial: ActivityTrial
     let route: MainRoute
     let isVisible: Bool
 
@@ -40,10 +41,15 @@ struct OverviewView: View {
     private func today(_ data: ProgressData) -> some View {
         let day = data.today, left = store.dailyPlan.today.count, done = store.dailyPlan.completed.count
         let saved = data.entries(on: [day]).milliseconds
+        let unreviewed = trial.review(of: day).seconds
         return card("Today") {
             LiveText { [store] in DurationText.concise(saved + (store.timer.pendingActivity[day] ?? 0)) }.font(.title.monospacedDigit())
             Text(left + done == 0 ? "Nothing planned" : "\(done) of \(GoalPace.counted(left + done, "planned task")) done")
                 .foregroundStyle(.secondary).accessibilityIdentifier("overview-today")
+            if unreviewed >= 60 {
+                Button("\(DurationText.concise(Int64(unreviewed * 1000))) to review") { route.openDailyReview() }.buttonStyle(.link).foregroundStyle(Theme.accent)
+                    .accessibilityIdentifier("overview-daily-review")
+            }
             Button("Open Tasks") { route.destination = .tasks }.buttonStyle(.link).foregroundStyle(Theme.accent)
         }
     }
@@ -121,13 +127,16 @@ struct OverviewView: View {
                 Button("Open Goals") { route.destination = .goals }
             }
             ForEach(paces) { pace in
-                Button { route.openGoal(pace.id) } label: { row(pace) }.buttonStyle(.plain)
-                    .accessibilityLabel("\(pace.goal.title). \(pace.summary). \(pace.weekText)").accessibilityHint("Opens the goal")
-                    .accessibilityIdentifier("overview-goal")
+                HStack(spacing: 12) {
+                    Button { route.openGoal(pace.id) } label: { row(pace) }.buttonStyle(.plain)
+                        .accessibilityLabel(["\(pace.goal.title). \(pace.summary).", pace.measure.map { "\($0.text)." }, pace.weekText].compactMap { $0 }.joined(separator: " "))
+                        .accessibilityHint("Opens the goal").accessibilityIdentifier("overview-goal")
+                    QuickProgressButton(goal: pace.goal, store: store)
+                }
                 if pace.id != paces.last?.id { Divider() }
             }
             if paces.contains(where: { $0.daysLeft != nil && $0.count > 0 }) {
-                Text("Pace compares finished milestones with the time used until the target date. It treats all milestones as equally large.")
+                Text("Pace compares progress with the active days used so far. Today is not counted, and all milestones count as equally large.")
                     .font(.caption).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
             }
         }
@@ -139,13 +148,13 @@ struct OverviewView: View {
                 HStack(alignment: .firstTextBaseline) {
                     Text(pace.goal.title).font(.headline).lineLimit(2)
                     Spacer(minLength: 12)
-                    if pace.count > 0 { Text("\(pace.completed) of \(pace.count)").font(.callout.monospacedDigit()).foregroundStyle(.secondary) }
+                    if pace.count > 0 { Text("\(pace.completed.formatted()) of \(pace.count.formatted())").font(.callout.monospacedDigit()).foregroundStyle(.secondary) }
                 }
                 // Otherwise its role replaces the row's, and VoiceOver does not say that the row is a button.
-                if pace.count > 0 { ProgressView(value: Double(pace.completed), total: Double(pace.count)).accessibilityHidden(true) }
-                Label(pace.summary, systemImage: pace.needsAttention ? "exclamationmark.circle" : pace.state == .onPace || pace.state == .finished ? "checkmark.circle" : "circle.dashed")
+                if pace.count > 0 { ProgressView(value: Double(min(pace.completed, pace.count)), total: Double(pace.count)).accessibilityHidden(true) }
+                Label(pace.summary, systemImage: pace.needsAttention ? "exclamationmark.circle" : [.onPace, .finished, .reached].contains(pace.state) ? "checkmark.circle" : "circle.dashed")
                     .font(.callout).foregroundStyle(pace.needsAttention ? Theme.accent : .primary)
-                Text([pace.weekText, pace.nextMilestone.map { "Next: \($0)" }].compactMap { $0 }.joined(separator: " · "))
+                Text([pace.weekText.isEmpty ? pace.measure?.text : pace.weekText, pace.nextMilestone.map { "Next: \($0)" }].compactMap { $0 }.joined(separator: " · "))
                     .font(.caption).foregroundStyle(.secondary).lineLimit(2)
             }
             Image(systemName: "chevron.right").foregroundStyle(.secondary).accessibilityHidden(true)

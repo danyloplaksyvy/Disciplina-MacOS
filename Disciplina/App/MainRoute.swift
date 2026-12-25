@@ -11,7 +11,7 @@ final class MainRoute {
     var goalTaskID: UUID?
     /// Weekly Review instead of the calendar in Activity.
     var weekly = false
-    /// Rises when another page asks for this week's review, so Activity leaves whatever it was showing.
+    /// Rises when another page asks for today's or this week's review, so Activity leaves whatever it was showing.
     private(set) var reviewRequests = 0
 
     init(_ destination: Destination = .overview) { self.destination = destination }
@@ -20,6 +20,12 @@ final class MainRoute {
         goalID = id
         goalTaskID = nil
         destination = .goals
+    }
+    /// Today in Activity, where the day's guesses are confirmed.
+    func openDailyReview() {
+        weekly = false
+        reviewRequests += 1
+        destination = .activity
     }
     func openWeeklyReview() {
         weekly = true

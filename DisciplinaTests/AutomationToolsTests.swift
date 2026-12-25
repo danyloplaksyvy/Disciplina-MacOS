@@ -49,6 +49,31 @@ import Testing
         #expect(added["milestones_total"] as? Int == 4)
     }
 
+    @Test func progressOfNumberGoalsAndHabits() throws {
+        let today = LocalDay(Date())
+        let number = try #require(store.saveGoal(id: nil, title: "Squats", criteria: "Done", targetDay: nil,
+            measurement: .init(measure: .number(target: 500, unit: "squats", start: today), weekdays: [2, 3], weeklyMinutes: 90))).uuidString
+        let habit = try #require(store.saveGoal(id: nil, title: "Read", criteria: "Done", targetDay: nil, measurement: .init(measure: .habit(start: today)))).uuidString
+        var goal = try #require(try call("add_goal_progress", ["goal_id": number, "amount": 40])["goal"] as? [String: Any])
+        var progress = try #require(goal["progress"] as? [String: Any])
+        #expect(goal["measured_by"] as? String == "number" && goal["weekly_target_minutes"] as? Int == 90 && (goal["active_weekdays"] as? [String])?.count == 2)
+        #expect(progress["done"] as? Int == 40 && progress["target"] as? Int == 500 && progress["unit"] as? String == "squats" && progress["period"] as? String == "once")
+        let task = try #require(try call("add_task", ["title": "60 squats", "goal_id": number])["task"] as? [String: Any])
+        #expect(task["goal_amount"] as? Int == 60)
+        _ = try call("set_task_completed", ["task_id": try #require(task["id"] as? String)])
+        goal = try #require(try call("get_goal", ["goal_id": number])["goal"] as? [String: Any]); progress = try #require(goal["progress"] as? [String: Any])
+        #expect(progress["done"] as? Int == 100)
+        goal = try #require(try call("add_goal_progress", ["goal_id": habit])["goal"] as? [String: Any]); progress = try #require(goal["progress"] as? [String: Any])
+        #expect(goal["measured_by"] as? String == "habit" && progress["done_today"] as? Bool == true && progress["days_in_a_row"] as? Int == 1)
+        let steps = try #require((try call("create_goal", ["title": "Ship", "success_criterion": "Out"])["goal"] as? [String: Any]))
+        #expect(steps["measured_by"] as? String == "milestones" && steps["progress"] == nil)
+        #expect(error("add_goal_progress", ["goal_id": try #require(steps["id"] as? String), "amount": 1])?.contains("milestones") == true)
+        #expect(error("add_goal_progress", ["goal_id": number])?.contains("amount") == true)
+        #expect(error("add_goal_progress", ["goal_id": number, "amount": 0])?.contains("whole amount") == true)
+        #expect(error("add_goal_progress", ["goal_id": habit, "amount": 5])?.contains("habit") == true)
+        #expect(error("add_goal_progress", ["goal_id": number, "amount": 5, "date": "2999-01-01"])?.contains("today or an earlier") == true)
+    }
+
     @Test func tasksTimerAndOverview() throws {
         let goalID = try #require((try call("create_goal", ["title": "Ship", "success_criterion": "Released"])["goal"] as? [String: Any])?["id"] as? String)
         let task = try #require(try call("add_task", ["title": "Write release notes", "goal_id": goalID])["task"] as? [String: Any])
