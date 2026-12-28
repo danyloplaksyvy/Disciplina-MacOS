@@ -151,7 +151,8 @@ struct OverviewView: View {
                     if pace.count > 0 { Text("\(pace.completed.formatted()) of \(pace.count.formatted())").font(.callout.monospacedDigit()).foregroundStyle(.secondary) }
                 }
                 // Otherwise its role replaces the row's, and VoiceOver does not say that the row is a button.
-                if pace.count > 0 { ProgressView(value: Double(min(pace.completed, pace.count)), total: Double(pace.count)).accessibilityHidden(true) }
+                if pace.count > 0 { ProgressView(value: Double(min(pace.completed, pace.count)), total: Double(pace.count))
+                    .progressViewStyle(AccentProgressStyle()).accessibilityHidden(true) }
                 Label(pace.summary, systemImage: pace.needsAttention ? "exclamationmark.circle" : [.onPace, .finished, .reached].contains(pace.state) ? "checkmark.circle" : "circle.dashed")
                     .font(.callout).foregroundStyle(pace.needsAttention ? Theme.accent : .primary)
                 Text([pace.weekText.isEmpty ? pace.measure?.text : pace.weekText, pace.nextMilestone.map { "Next: \($0)" }].compactMap { $0 }.joined(separator: " · "))

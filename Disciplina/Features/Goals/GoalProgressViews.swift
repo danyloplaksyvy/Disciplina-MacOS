@@ -20,7 +20,7 @@ struct GoalProgressView: View {
     private var text: String { measure?.text ?? progress.description }
     var body: some View {
         VStack(alignment: .leading, spacing: 4) {
-            if let fraction = measure == nil ? progress.fraction : measure?.fraction { ProgressView(value: fraction).accessibilityLabel(text) }
+            if let fraction = measure == nil ? progress.fraction : measure?.fraction { ProgressView(value: fraction).progressViewStyle(AccentProgressStyle()).accessibilityLabel(text) }
             Text(text).font(.caption).foregroundStyle(.secondary)
         }.accessibilityElement(children: .ignore).accessibilityLabel(text)
     }
