@@ -27,10 +27,12 @@ struct TodoItem: Identifiable, Equatable, Codable, Sendable {
     var taskType: TaskType?
     /// Manual position shared by every list. Nil places the task by recency ahead of ordered tasks.
     var listOrder: Int64?
+    /// Added to a number goal when the task is completed.
+    var goalAmount: Int?
     var isCompleted: Bool { status == .completed }
 
     init(id: UUID, title: String, createdAt: Date, updatedAt: Date, completedAt: Date?,
-         status: TaskStatus? = nil, deletedAt: Date? = nil, seriesID: UUID? = nil, scheduledDay: LocalDay? = nil, goalID: UUID? = nil, appearance: TaskAppearance? = nil, plannedDay: LocalDay? = nil, planOrder: Int64? = nil, taskType: TaskType? = nil, listOrder: Int64? = nil) {
+         status: TaskStatus? = nil, deletedAt: Date? = nil, seriesID: UUID? = nil, scheduledDay: LocalDay? = nil, goalID: UUID? = nil, appearance: TaskAppearance? = nil, plannedDay: LocalDay? = nil, planOrder: Int64? = nil, taskType: TaskType? = nil, listOrder: Int64? = nil, goalAmount: Int? = nil) {
         self.id = id; self.title = title; self.createdAt = createdAt; self.updatedAt = updatedAt
         self.completedAt = completedAt
         self.status = status ?? (completedAt == nil ? .todo : .completed)
@@ -39,6 +41,7 @@ struct TodoItem: Identifiable, Equatable, Codable, Sendable {
         self.plannedDay = plannedDay; self.planOrder = planOrder
         self.taskType = taskType
         self.listOrder = listOrder
+        self.goalAmount = goalAmount
     }
 }
 

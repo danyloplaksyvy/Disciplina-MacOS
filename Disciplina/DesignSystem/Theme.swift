@@ -8,6 +8,24 @@ enum Theme {
             ? NSColor(srgbRed: 231/255, green: 169/255, blue: 190/255, alpha: 1) : primary
     })
 }
+
+/// A progress bar in the accent colour. The system's bar turns blue when macOS switches between light and dark.
+struct AccentProgressStyle: ProgressViewStyle {
+    func makeBody(configuration: Configuration) -> some View { Bar(fraction: configuration.fractionCompleted ?? 0) }
+
+    private struct Bar: View {
+        let fraction: Double
+        @Environment(\.controlActiveState) private var activeState
+        var body: some View {
+            GeometryReader { geometry in
+                Capsule().fill(.quaternary)
+                Capsule().fill(activeState == .inactive ? Color.secondary : Theme.accent)
+                    .frame(width: fraction > 0 ? max(geometry.size.height, geometry.size.width * min(fraction, 1)) : 0)
+            }.frame(height: 8).padding(.vertical, 6)
+        }
+    }
+}
+
 extension TaskStatus {
     var title: String { switch self { case .todo: "To Do"; case .inProgress: "In Progress"; case .completed: "Completed" } }
 }

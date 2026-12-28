@@ -30,7 +30,7 @@ enum Automation {
                  description: "Today's plan, the running timer and active goals with their progress. A good first call: it gives the ids other tools need.",
                  input: object([:]), readOnly: true, idempotent: true),
             Tool(name: "list_goals", title: "List Goals",
-                 description: "Goals with their success criterion, target date, milestone progress and tracked time.",
+                 description: "Goals with their success criterion, target date, progress and tracked time. `measured_by` says whether a goal counts milestones, a number (see `progress`) or habit days.",
                  input: object(["status": enumeration(["active", "achieved", "archived", "all"], "Which goals to list. Default: active.")]),
                  readOnly: true, idempotent: true),
             Tool(name: "get_goal", title: "Get Goal",
@@ -56,6 +56,13 @@ enum Automation {
                     "milestone_id": string("The milestone's id, from get_goal."),
                     "completed": boolean("True to complete, false to reopen. Default: true."),
                  ], required: ["milestone_id"]), idempotent: true),
+            Tool(name: "add_goal_progress", title: "Add Goal Progress",
+                 description: "Adds an amount to a goal measured by a number, or marks a habit's day as done. Not for goals measured by milestones. Completing a task that has a `goal_amount` adds it already, so do not add that again.",
+                 input: object([
+                    "goal_id": string("The goal's id."),
+                    "amount": ["type": "integer", "minimum": 1, "maximum": 1_000_000_000, "description": "What to add to a number goal, in its unit. Leave out for habits."],
+                    "date": string("The day it was done, YYYY-MM-DD, today or earlier. Default: today."),
+                 ], required: ["goal_id"])),
             Tool(name: "list_tasks", title: "List Tasks",
                  description: "Tasks with status, type (work or leisure), goal, planned date and tracked time. Unfinished tasks come first.",
                  input: object([
@@ -66,7 +73,7 @@ enum Automation {
                     "limit": ["type": "integer", "minimum": 1, "maximum": 200, "description": "Most tasks to return. Default: 50."],
                  ]), readOnly: true, idempotent: true),
             Tool(name: "add_task", title: "Add Task",
-                 description: "Adds a task to today's plan, optionally linked to a goal.",
+                 description: "Adds a task to today's plan, optionally linked to a goal. In a number goal, a number at the start of the title, as in \"120 push-ups\", becomes what completing the task adds.",
                  input: object([
                     "title": string("Task title, up to 200 characters."),
                     "goal_id": string("Optional goal to link the task to."),
@@ -99,8 +106,8 @@ enum Automation {
     static let instructions = """
         Disciplina is the user's local task, goal and time tracker. Everything stays on this Mac.
         Call get_overview first: it returns today's plan, the running timer and active goals with ids. \
-        Dates are YYYY-MM-DD in the user's time zone. Goals have a success criterion and ordered \
-        milestones; tasks can link to a goal, are planned for a day and can be work or leisure. Before creating several \
+        Dates are YYYY-MM-DD in the user's time zone. Goals have a success criterion and are \
+        measured by ordered milestones, a number or habit days; tasks can link to a goal, are planned for a day and can be work or leisure. Before creating several \
         goals or many tasks at once, show the user what you will add and ask.
         """
 

@@ -34,7 +34,7 @@ struct MainNavigationView: View {
                     // Native hiding also removes embedded scroll views from hit testing.
                     ZStack {
                         RetainedDestination(isVisible: destination == .overview) { isVisible in
-                            OverviewView(store: store, advice: presence.advice, route: route, isVisible: isVisible).tint(Theme.accent)
+                            OverviewView(store: store, advice: presence.advice, trial: presence.trial, route: route, isVisible: isVisible).tint(Theme.accent)
                         }
                         RetainedDestination(isVisible: destination == .tasks) { _ in
                             MainTaskWindowView(store: store).tint(Theme.accent)

@@ -26,7 +26,7 @@ struct GoalEntity: AppEntity {
         successCriterion = goal.successCriteria
         status = goal.status.title
         targetDate = goal.targetDay.flatMap { try? $0.date() }
-        progress = (store.goalProgress.progress[goal.id] ?? .init()).description
+        progress = store.measureProgress(goal)?.text ?? (store.goalProgress.progress[goal.id] ?? .init()).description
         self.milestones = milestones.map(\.title)
         completedMilestones = milestones.filter(\.isCompleted).map(\.title)
         trackedMinutes = Int(store.goalTotal(goal.id) / 60_000)

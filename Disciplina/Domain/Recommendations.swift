@@ -4,7 +4,7 @@ import Foundation
 struct Recommendation: Identifiable, Equatable {
     /// In order of importance.
     enum Kind: String, Codable, CaseIterable, Sendable {
-        case overdue, finished, behind, stalled, leftover, unlinked, untyped, undated
+        case overdue, finished, behind, short, stalled, leftover, unlinked, untyped, undated
     }
     enum Action: Equatable {
         case openGoal(UUID), plan(UUID), linkGoal([UUID]), setType([UUID])
@@ -16,8 +16,8 @@ struct Recommendation: Identifiable, Equatable {
     let reason: String
     let action: Action
 
-    /// Behind and stalled ask for the same thing, so dismissing one hides both.
-    var id: String { "\(kind == .behind || kind == .stalled ? "progress" : kind.rawValue):\(subject)" }
+    /// These ask for the same thing, so dismissing one hides them all.
+    var id: String { "\([.behind, .short, .stalled].contains(kind) ? "progress" : kind.rawValue):\(subject)" }
 
     static let limit = 3
     static let stalledAfter = 7
@@ -51,30 +51,43 @@ struct Recommendation: Identifiable, Equatable {
             let busy = pace.progressedToday || linked.contains { $0.plannedDay == data.today }
             /// Asks to plan the next linked task, or to open the goal when no task can be planned.
             func progress(_ kind: Kind, rank: Int, _ reason: String) {
-                guard !busy else { return }
+                guard !busy, !pace.isRestDay else { return }
                 if let task = next(linked, today: data.today) {
                     add(kind, subject, rank: Int64(rank), "Plan “\(task.title)” for today", reason, .plan(task.id))
                 } else {
                     add(kind, subject, rank: Int64(rank), "Move “\(goal.title)” forward today", reason + " It has no open task to plan.", .openGoal(id))
                 }
             }
+            func weekly(_ missing: Int64) {
+                let target = DurationText.concise(Int64(goal.weeklyMinutes ?? 0) * 60_000)
+                progress(.short, rank: Int(missing / 60_000), "“\(goal.title)” has \(DurationText.concise(pace.weekMilliseconds)) of \(target) this week, \(DurationText.concise(missing)) behind an even week.")
+            }
             switch pace.state {
             case .overdue(let days):
-                let left = pace.count == 0 ? "" : ", with \(pace.remaining) of \(count(pace.count, "milestone")) left"
+                let left = if let measure = pace.measure {
+                    measure.measure.kind == .number ? ", with \(measure.remaining.formatted()) of \(measure.measure.amount(measure.target)) left" : ""
+                } else { pace.count == 0 ? "" : ", with \(pace.remaining) of \(count(pace.count, "milestone")) left" }
                 add(.overdue, subject, rank: Int64(days), "“\(goal.title)” passed its target date",
                     "It was due \(count(days, "day")) ago\(left). Set a new date or mark it achieved.", .openGoal(id))
             case .finished:
                 add(.finished, subject, rank: 0, "“\(goal.title)” looks finished",
-                    pace.count == 1 ? "Its milestone is done. Mark it achieved." : "All \(pace.count) milestones are done. Mark it achieved.", .openGoal(id))
+                    pace.measure.map { "You reached \($0.measure.amount($0.target)). Mark it achieved." } ?? (pace.count == 1 ? "Its milestone is done. Mark it achieved." : "All \(pace.count) milestones are done. Mark it achieved."), .openGoal(id))
             case .behind(let missing):
                 progress(.behind, rank: missing, "“\(goal.title)” is \(count(missing, "milestone")) behind: \(pace.completed) of \(pace.count) done, \(pace.daysLeftText ?? "").")
+            case .short(let amount, let days):
+                progress(.behind, rank: days, "“\(goal.title)” is \(pace.measure?.measure.amount(amount) ?? "") behind, about \(count(days, "day")): \(pace.measure?.text ?? ""), \(pace.daysLeftText ?? "").")
+            case .missed(let days):
+                progress(.behind, rank: days, "You missed “\(goal.title)” on its last \(count(days, "day")).")
+            case .reached: break
             case .noMilestones, .noDate, .onPace:
-                if pace.daysSinceProgress >= stalledAfter {
+                if let short = pace.weekShort { weekly(short) }
+                if pace.activeDaysSinceProgress >= stalledAfter {
                     progress(.stalled, rank: pace.daysSinceProgress, "“\(goal.title)” has had no progress for \(count(pace.daysSinceProgress, "day")).")
                 }
                 if pace.state == .noDate {
-                    add(.undated, subject, rank: Int64(pace.remaining), "Set a target date for “\(goal.title)”",
-                        "It has \(count(pace.remaining, "milestone")) left. With a date, you can see if you’re on pace.", .openGoal(id))
+                    let left = pace.measure.map { $0.measure.amount($0.remaining) } ?? count(pace.remaining, "milestone")
+                    add(.undated, subject, rank: Int64(pace.measure?.remaining ?? pace.remaining), "Set a target date for “\(goal.title)”",
+                        "It has \(left) left. With a date, you can see if you’re on pace.", .openGoal(id))
                 }
             }
         }

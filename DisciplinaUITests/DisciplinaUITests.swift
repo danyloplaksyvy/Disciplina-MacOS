@@ -188,38 +188,52 @@ final class DisciplinaUITests: XCTestCase {
 
     // MARK: Drag and drop (seeded long list)
 
-    func testTrialDecisionsAreReviewed() {
+    func testDailyReviewSavesTimeAndLearns() {
         app.terminate()
-        app.launchArguments = ["--ui-testing", "--seed-drag-demo", "--seed-trial"]
+        app.launchArguments = ["--ui-testing", "--seed-drag-demo", "--seed-trial", "--open-default-page"]
         app.launch()
-        let activity = app.buttons["navigate-activity"]
-        XCTAssertTrue(activity.waitForExistence(timeout: 15))
-        activity.click()
-        let right = app.buttons.matching(identifier: "trial-right"), wrong = app.buttons.matching(identifier: "trial-wrong")
-        XCTAssertTrue(right.firstMatch.waitForExistence(timeout: 10))
-        XCTAssertEqual(right.count, 3)
-        XCTAssertFalse(app.descendants(matching: .any)["untracked-section"].exists)
-        let before = XCTAttachment(screenshot: app.windows.firstMatch.screenshot())
-        before.name = "trial-before"; before.lifetime = .keepAlways; add(before)
+        let link = app.links["overview-daily-review"].firstMatch
+        XCTAssertTrue(link.waitForExistence(timeout: 15))
+        link.click()
+        let confirm = app.buttons.matching(identifier: "review-confirm"), change = app.buttons.matching(identifier: "review-change")
+        XCTAssertTrue(confirm.firstMatch.waitForExistence(timeout: 10))
+        // Two windows of one task make one line; then leisure and work without a task.
+        XCTAssertEqual(confirm.count, 3)
+        attachWindow("review-before")
 
-        // Newest first: the unsure one, then two sure ones.
-        revealInActivity(right.firstMatch)
-        right.firstMatch.click()
-        XCTAssertTrue(app.staticTexts["Right so far: sure 0 of 0, unsure 1 of 1"].waitForExistence(timeout: 5))
-        revealInActivity(wrong.firstMatch)
-        wrong.firstMatch.click()
-        let other = app.buttons["Work without a task"]
-        XCTAssertTrue(other.waitForExistence(timeout: 5))
-        other.click()
-        XCTAssertTrue(app.staticTexts["Right so far: sure 0 of 1, unsure 1 of 1"].waitForExistence(timeout: 5))
-        XCTAssertEqual(right.count, 1)
-        let after = XCTAttachment(screenshot: app.windows.firstMatch.screenshot())
-        after.name = "trial-after"; after.lifetime = .keepAlways; add(after)
+        // The longest line is first. Confirming saves its time, and Undo takes it back.
+        revealInActivity(confirm.firstMatch); confirm.firstMatch.click()
+        let undo = app.buttons["review-undo"]
+        XCTAssertTrue(undo.waitForExistence(timeout: 5))
+        XCTAssertEqual(confirm.count, 2)
+        XCTAssertTrue(app.staticTexts["Detected and assigned"].waitForExistence(timeout: 5))
+        attachWindow("review-saved")
+        revealInActivity(undo); undo.click()
+        XCTAssertTrue(undo.waitForNonExistence(timeout: 5))
+        XCTAssertEqual(confirm.count, 3)
+        XCTAssertFalse(app.staticTexts["Detected and assigned"].exists)
+
+        let last = change.element(boundBy: 2)
+        revealInActivity(last); last.click()
+        let leisure = app.buttons["Leisure"].firstMatch
+        XCTAssertTrue(leisure.waitForExistence(timeout: 5))
+        leisure.click()
+        XCTAssertTrue(undo.waitForExistence(timeout: 5))
+        XCTAssertEqual(confirm.count, 2)
 
         app.typeKey(",", modifierFlags: .command)
         XCTAssertTrue(app.descendants(matching: .any)["trial-toggle"].firstMatch.waitForExistence(timeout: 5))
-        let settings = XCTAttachment(screenshot: app.windows.firstMatch.screenshot())
-        settings.name = "trial-settings"; settings.lifetime = .keepAlways; add(settings)
+        // The corrected window was learned, and can be forgotten.
+        let learned = app.buttons["learned-windows"], pane = app.scrollViews.containing(.button, identifier: "learned-windows").firstMatch
+        XCTAssertTrue(learned.waitForExistence(timeout: 5))
+        for _ in 0..<12 where !learned.isHittable { pane.scroll(byDeltaX: 0, deltaY: -120) }
+        learned.click()
+        let forget = app.buttons["forget-window"].firstMatch
+        XCTAssertTrue(forget.waitForExistence(timeout: 5))
+        for _ in 0..<12 where !forget.isHittable { pane.scroll(byDeltaX: 0, deltaY: -80) }
+        attachWindow("review-settings")
+        forget.click()
+        XCTAssertTrue(learned.waitForNonExistence(timeout: 5))
     }
 
     func testOverviewOpensFirstAndItsAdviceWorks() {
@@ -274,7 +288,7 @@ final class DisciplinaUITests: XCTestCase {
     /// Scrolls Activity straight down to a trial button. On a small screen, such as CI's
     /// 1024×768, they start below the fold, and XCTest's own diagonal scroll barely moves the page.
     private func revealInActivity(_ button: XCUIElement) {
-        let pane = app.scrollViews.containing(.button, identifier: "trial-wrong").firstMatch
+        let pane = app.scrollViews.containing(.button, identifier: "review-change").firstMatch
         for _ in 0..<12 where !button.isHittable { pane.scroll(byDeltaX: 0, deltaY: -150) }
         XCTAssertTrue(button.isHittable, "pane=\(pane.frame) button=\(button.frame)")
     }
@@ -551,6 +565,73 @@ final class DisciplinaUITests: XCTestCase {
         let attachment = XCTAttachment(screenshot: app.windows["main"].screenshot())
         attachment.name = "goals-milestones"; attachment.lifetime = .keepAlways; add(attachment)
     }
+    private func expectLabel(_ label: String, file: StaticString = #filePath, line: UInt = #line) {
+        XCTAssertTrue(app.descendants(matching: .any).matching(NSPredicate(format: "label == %@", label)).firstMatch.waitForExistence(timeout: 5), label, file: file, line: line)
+    }
+    private func attachWindow(_ name: String) {
+        let shot = XCTAttachment(screenshot: app.windows.firstMatch.screenshot())
+        shot.name = name; shot.lifetime = .keepAlways; add(shot)
+    }
+    func testNumberGoalCountsTasksAndEntries() {
+        openGoals()
+        app.buttons["New Goal"].click()
+        let sheet = app.sheets.firstMatch
+        XCTAssertTrue(sheet.waitForExistence(timeout: 5))
+        sheet.textFields["goal-title"].click(); sheet.textFields["goal-title"].typeText("Squats")
+        sheet.textViews["goal-criteria"].click(); sheet.textViews["goal-criteria"].typeText("500 done")
+        sheet.radioButtons["Number"].click()
+        sheet.textFields["goal-target"].click(); sheet.textFields["goal-target"].typeText("500")
+        sheet.textFields["goal-unit"].click(); sheet.textFields["goal-unit"].typeText("squats")
+        attachWindow("goal-editor-number")
+        sheet.buttons["Save"].click()
+        let pane = app.scrollViews["goal-details"]
+        XCTAssertTrue(pane.waitForExistence(timeout: 5))
+        expectLabel("0 of 500 squats")
+
+        // Completing a task adds the number in its title, and reopening it takes that back.
+        let field = pane.textFields["new-task"]
+        for _ in 0..<8 where !(field.exists && field.isHittable) { pane.scroll(byDeltaX: 0, deltaY: -150) }
+        field.click(); field.typeText("120 squats\n")
+        XCTAssertTrue(pane.staticTexts["120 squats"].waitForExistence(timeout: 5))
+        goalButton("Complete 120 squats").click()
+        expectLabel("120 of 500 squats")
+        goalButton("Reopen 120 squats").click()
+        expectLabel("0 of 500 squats")
+
+        goalButton("Add progress to Squats").click()
+        let amount = app.textFields["entry-amount"]
+        XCTAssertTrue(amount.waitForExistence(timeout: 5))
+        amount.click(); amount.typeKey("a", modifierFlags: .command); amount.typeText("30")
+        app.buttons["entry-save"].click()
+        expectLabel("30 of 500 squats")
+        attachWindow("goal-number")
+    }
+    func testMilestonesBecomeANumberAndHabitIsTicked() {
+        app.terminate()
+        app.launchArguments = ["--ui-testing", "--seed-goal-types", "--open-default-page"]
+        app.launch()
+        XCTAssertTrue(app.staticTexts["overview-heading"].waitForExistence(timeout: 15))
+        let overview = app.scrollViews["overview"]
+        let tick = app.buttons["Done today: Stretch"]
+        XCTAssertTrue(tick.waitForExistence(timeout: 5))
+        for _ in 0..<15 where !tick.isHittable { overview.scroll(byDeltaX: 0, deltaY: -150) }
+        tick.click()
+        XCTAssertTrue(app.buttons["Clear today for Stretch"].waitForExistence(timeout: 5))
+        attachWindow("overview-goal-types")
+
+        openGoals()
+        app.buttons["Open goal 3000 push-ups this month"].click()
+        goalButton("Measure by Number…").click()
+        let sheet = app.sheets.firstMatch
+        XCTAssertTrue(sheet.waitForExistence(timeout: 5))
+        XCTAssertEqual(sheet.textFields["goal-target"].value as? String, "3000")
+        XCTAssertEqual(sheet.textFields["goal-done"].value as? String, "1800")
+        XCTAssertEqual(sheet.textFields["goal-unit"].value as? String, "push-ups")
+        attachWindow("goal-conversion")
+        sheet.buttons["Save"].click()
+        expectLabel("\(1800.formatted()) of \(3000.formatted()) push-ups")
+        attachWindow("goal-converted")
+    }
     func testGoalMilestonesAndTasksDragToReorder() {
         openGoals(); createGoal("Ship it")
         let pane = app.scrollViews["goal-details"]
@@ -642,18 +723,20 @@ final class DisciplinaUITests: XCTestCase {
         XCTAssertEqual(app.statusItems.count, 1)
     }
 
-    /// The task title nearest the middle of a list and its vertical position, once two reads agree.
-    /// Reading every row makes SwiftUI build and measure them, and rows briefly report estimated
-    /// positions while it does, so a single read can be off by several rows.
+    /// The task title nearest the middle of a list and its vertical position.
+    /// The snapshot only finds the title: while it is taken, SwiftUI builds every row, and the list sits several
+    /// rows off until about a second later. Asking for one row, as `assertRow` does, leaves the list in place.
     private func visibleRow(in list: XCUIElement, prefix: String) -> (label: String, y: CGFloat)? {
-        var previous = readVisibleRow(in: list, prefix: prefix)
-        for _ in 0..<10 {
-            Thread.sleep(forTimeInterval: 0.5)
-            let current = readVisibleRow(in: list, prefix: prefix)
-            if let current, let last = previous, current.label == last.label, abs(current.y - last.y) < 1 { return current }
-            previous = current
+        guard let label = readVisibleRow(in: list, prefix: prefix)?.label else { return nil }
+        let row = list.staticTexts[label].firstMatch
+        var y = row.frame.midY, steady = 0
+        for _ in 0..<15 where steady < 3 {
+            Thread.sleep(forTimeInterval: 1)
+            let now = row.frame.midY
+            steady = abs(now - y) < 1 ? steady + 1 : 0
+            y = now
         }
-        return previous
+        return steady < 3 ? nil : (label, y)
     }
 
     /// One snapshot instead of one query per row.

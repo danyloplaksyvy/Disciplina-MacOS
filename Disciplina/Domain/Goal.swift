@@ -16,6 +16,12 @@ struct Goal: Identifiable, Equatable, Codable, Sendable {
     var achievedAt: Date?
     var archivedAt: Date?
     var statusBeforeArchive: GoalStatus?
+    /// Nil measures the goal by its milestones.
+    var measure: GoalMeasure?
+    /// Nil when every day is active.
+    var activeDays: [ActiveDays]?
+    /// Recorded time to reach each week.
+    var weeklyMinutes: Int?
 }
 
 struct Milestone: Identifiable, Equatable, Codable, Sendable {
@@ -30,12 +36,18 @@ struct Milestone: Identifiable, Equatable, Codable, Sendable {
 }
 
 enum GoalError: LocalizedError {
-    case invalidTitle, invalidCriteria, invalidMilestone, missing
+    case invalidTitle, invalidCriteria, invalidMilestone, invalidTarget, invalidUnit, invalidWeekdays, invalidWeeklyTime, invalidAmount, futureDay, missing
     var errorDescription: String? {
         switch self {
         case .invalidTitle: "Enter a single-line goal title of 1–120 characters."
         case .invalidCriteria: "Enter a success criterion of 1–500 characters."
         case .invalidMilestone: "Enter a single-line milestone title of 1–200 characters."
+        case .invalidTarget: "Enter a target from 1 to 1,000,000,000."
+        case .invalidUnit: "Enter a single-line unit of up to 30 characters."
+        case .invalidWeekdays: "Choose at least one active day."
+        case .invalidWeeklyTime: "Enter weekly hours from 1 to 168."
+        case .invalidAmount: "Enter a whole amount from 1 to 1,000,000,000."
+        case .futureDay: "Choose today or an earlier day."
         case .missing: "This goal or milestone is no longer available. Reload and try again."
         }
     }
@@ -61,6 +73,7 @@ extension TaskSnapshot {
                       (prior == .achieved) == (goal.achievedAt != nil) else { throw DataError.invalidSnapshot }
             }
         }
+        try validateGoalProgress(goalIDs: ids)
         for milestone in milestones {
             guard ids.contains(milestone.goalID), try GoalService.milestoneTitle(milestone.title) == milestone.title,
                   milestone.sortOrder >= 0,

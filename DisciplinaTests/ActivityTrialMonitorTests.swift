@@ -4,14 +4,14 @@ import Testing
 
 @Suite @MainActor struct ActivityTrialMonitorTests {
     @MainActor final class World {
-        var title = "Kotlin tutorial", answer = ActivityDecision(choice: .leisure, sure: true), asked = 0
+        var title = "Kotlin tutorial", answer = ActivityDecision(choice: .leisure, sure: true), asked = 0, looked = 0
         var status = JudgeStatus.ready, allowed = true, date = Date(timeIntervalSince1970: 1_700_000_000)
         let store: TaskStore
         var trial: ActivityTrial!
         init(file: URL? = nil) {
             store = TaskStore(service: TaskService(repository: MemoryRepository()))
             trial = ActivityTrial(store: store, file: file, unit: 60,
-                front: { [unowned self] in .init(windowID: 1, bundleID: "chrome", appName: "Chrome", title: title) },
+                front: { [unowned self] in looked += 1; return .init(windowID: 1, bundleID: "chrome", appName: "Chrome", title: title) },
                 judge: { [unowned self] _, _ in asked += 1; return answer },
                 readiness: { [unowned self] in (status, allowed) })
         }
@@ -60,16 +60,116 @@ import Testing
         #expect(world.store.sessions.isEmpty)
     }
 
-    @Test func decisionsAndReviewsSurviveRelaunchAndDelete() async throws {
-        let file = FileManager.default.temporaryDirectory.appendingPathComponent("trial-\(UUID()).json")
-        defer { try? FileManager.default.removeItem(at: file) }
+    private func folder() throws -> URL {
+        let url = FileManager.default.temporaryDirectory.appendingPathComponent("trial-\(UUID())")
+        try FileManager.default.createDirectory(at: url, withIntermediateDirectories: true)
+        return url
+    }
+
+    @Test func decisionsReviewsAndMemorySurviveRelaunchAndDelete() async throws {
+        let root = try folder(), file = root.appendingPathComponent(ActivityTrial.fileName)
+        defer { try? FileManager.default.removeItem(at: root) }
         let world = World(file: file)
         await world.run(60)
-        world.trial.review(try #require(world.trial.log.entries.first?.id))
+        #expect(world.trial.confirm(world.trial.log.entries, as: .leisure, on: LocalDay(world.date)))
         let reopened = World(file: file)
-        #expect(reopened.trial.log.score(sure: true) == .init(right: 1, total: 1))
+        #expect(reopened.trial.log.score(sure: true) == .init(right: 1, total: 1) && reopened.trial.memory == world.trial.memory)
+        // Without a memory file, as after an update from 1.8.0, earlier answers teach it.
+        try FileManager.default.removeItem(at: root.appendingPathComponent(ActivityTrial.memoryName))
+        #expect(World(file: file).trial.memory == world.trial.memory)
         reopened.trial.deleteLog()
         #expect(World(file: file).trial.log.entries.isEmpty)
+        reopened.trial.forgetAll()
+        #expect(World(file: file).trial.memory.windows.isEmpty)
+    }
+
+    @Test func confirmingSavesTheTimeAndUndoTakesItBack() async throws {
+        let world = World(), store = world.store, trial = world.trial!
+        let id = try #require(store.addTask(title: "Kotlin"))
+        let answer = ActivityChoice(kind: .task, taskID: id, title: "Kotlin")
+        world.answer = ActivityDecision(choice: answer, sure: false)
+        await world.run(600)
+        let day = LocalDay(world.date), group = try #require(trial.review(of: day).pending.first)
+        #expect(group.milliseconds >= 9 * 60_000 && store.total(id) == 0)
+        #expect(trial.confirm(group.entries, as: group.choice, on: day))
+        #expect(store.total(id) == group.milliseconds && store.sessions.map(\.origin) == [.detected])
+        #expect(!trial.confirm(group.entries, as: group.choice, on: day) && store.sessions.count == 1)   // twice changes nothing
+        // Leaving the window afterwards does not lengthen what was saved.
+        let end = trial.log.entries[0].end
+        world.title = "Else"; await world.run(5)
+        #expect(trial.log.entries[0].end == end)
+        let done = try #require(trial.review(of: day).done.first)
+        #expect(trial.review(of: day).pending.isEmpty && done.sessions == store.sessions.map(\.id))
+        #expect(trial.undo(done))
+        #expect(store.sessions.isEmpty && trial.memory.windows.isEmpty && trial.review(of: day).pending.count == 1)
+        // Something else in the end: nothing to save, but remembered and counted as wrong.
+        #expect(trial.confirm(group.entries, as: .leisure, on: day))
+        #expect(store.sessions.isEmpty && trial.log.score(sure: false) == .init(right: 0, total: 1) && trial.memory.windows.count == 1)
+    }
+
+    @Test func aTaskThatCannotTakeTheTimeChangesNothing() async throws {
+        let world = World(), store = world.store, trial = world.trial!, day = LocalDay(world.date)
+        await world.run(300)
+        let entries = trial.log.entries
+        #expect(!trial.confirm(entries, as: ActivityChoice(kind: .task, taskID: UUID(), title: "Gone"), on: day))
+        let id = try #require(store.addTask(title: "Kotlin")); store.delete(id: id)
+        #expect(!trial.confirm(entries, as: ActivityChoice(kind: .task, taskID: id, title: "Kotlin"), on: day))
+        #expect(!trial.confirm(entries, as: .unreadable, on: day))
+        #expect(trial.log.entries == entries && trial.memory.windows.isEmpty && store.sessions.isEmpty)
+    }
+
+    @Test func knownWindowsAreNotReadAgain() async throws {
+        let world = World(), trial = world.trial!
+        await world.run(60); #expect(world.asked == 1)
+        #expect(trial.confirm(trial.log.entries, as: .leisure, on: LocalDay(world.date)))
+        world.date += 86_400
+        await world.run(600)
+        #expect(world.asked == 1)
+        let entry = try #require(trial.log.entries.last)
+        #expect(trial.log.entries.count == 2 && entry.learned == true && !entry.sure && entry.choice == .leisure)
+        #expect(trial.confirm([entry], as: .leisure, on: LocalDay(world.date)))
+        world.date += 86_400; await world.run(60)
+        #expect(trial.log.entries.last?.sure == true && world.asked == 1)
+        // A different answer sends it back to the screen, and it is never sure again.
+        #expect(trial.confirm([trial.log.entries.last!], as: ActivityChoice(kind: .newTask), on: LocalDay(world.date)))
+        world.date += 86_400; await world.run(60)
+        #expect(world.asked == 2 && trial.log.entries.last?.sure == false && trial.log.entries.last?.learned == nil)
+    }
+
+    @Test func timersTeachTitlesWithoutReadingTheScreen() async throws {
+        let world = World(), store = world.store, trial = world.trial!
+        let id = try #require(store.addTask(title: "Kotlin")); store.start(id)
+        await world.run(20, task: id); world.title = "Glance"; await world.run(20, task: id)
+        world.title = "Kotlin tutorial"
+        #expect(trial.memory.windows.isEmpty)                                   // glances
+        await world.run(20 * 60, task: id)
+        store.pause(); store.start(id)
+        await world.run(20 * 60, task: id)
+        #expect(world.asked == 0 && trial.log.entries.isEmpty)
+        let use = try #require(trial.memory.windows.values.first?.timers.first)
+        #expect(trial.memory.windows.count == 1 && use.sessions == 2 && (2280...2400).contains(use.seconds))
+        store.pause()
+        await world.run(60)
+        #expect(world.asked == 0 && trial.log.entries.last?.choice.taskID == id && trial.log.entries.last?.sure == false)
+    }
+
+    @Test func timersTeachNothingWhenItShouldNot() async throws {
+        let world = World(), trial = world.trial!
+        let id = try #require(world.store.addTask(title: "Kotlin")); world.store.start(id)
+        let looks = world.looked
+        await world.run(300, task: id, settings: PresenceSettings(judgeScreen: true, learnFromTimers: false))
+        await world.run(300, task: id, settings: PresenceSettings())
+        await world.run(300, task: id, settings: PresenceSettings(excludedBundleIDs: ["chrome"], judgeScreen: true))
+        await world.run(300, idle: 90, task: id)
+        world.allowed = false; await world.run(300, task: id); world.allowed = true
+        #expect(world.looked == looks)                                          // not even the title was asked for
+        world.title = "ING Bank - Overview"; await world.run(300, task: id)
+        world.title = "12:30"; await world.run(300, task: id)
+        #expect(trial.memory.windows.isEmpty)
+        // Forgetting in the middle starts from nothing.
+        world.title = "Docs"; await world.run(300, task: id); #expect(trial.memory.windows.count == 1)
+        trial.forgetAll(); #expect(trial.memory.windows.isEmpty)
+        await world.run(60, task: id); #expect((trial.memory.windows.values.first?.timers.first?.seconds ?? 0) <= 60)
     }
 
     @Test func oldUsageLogGoesAfterFourteenDays() throws {
@@ -181,5 +281,50 @@ import Testing
         // It got 28 of 34 and 14 of 15 when the wording was chosen. This catches changes that make it clearly worse.
         #expect(Double(right) >= 0.75 * Double(Self.examples.count))
         #expect(sure >= 10 && Double(sureRight) >= 0.9 * Double(sure))
+    }
+
+    /// A second invented person with short task titles, as many people write them. Only their goals say what they are about.
+    static let shortTasks: [(task: String, goal: String)] = [
+        ("App", "Launch my budgeting app"), ("Course", "Become a data analyst"), ("Practice", "Play piano at my sister's wedding"),
+        ("Applications", "Rent a flat in Utrecht"), ("Admin", "Run my photography business"), ("Training plan", "Finish a half marathon")
+    ]
+    /// Expected answer, app, title, text.
+    static let shortTaskExamples: [(String, String, String, String)] = [
+        ("App", "Xcode", "BudgetView.swift", "struct BudgetView: View { @State private var total = 0"),
+        ("App", "Claude", "Fix the category chart", "The pie chart shows the wrong colors when a category has no expenses"),
+        ("App", "Figma", "Budget - onboarding screens", "Welcome, connect your account, set a monthly limit"),
+        ("App", "Chrome", "App Store review guidelines", "3.1.1 In-app purchase, subscriptions, privacy labels"),
+        ("Course", "Chrome", "Week 4: Joins and subqueries | Coursera", "SELECT customers.name FROM orders INNER JOIN customers"),
+        ("Course", "Chrome", "Pandas groupby exercise - Colab", "df.groupby('region').sum() expected output"),
+        ("Practice", "Chrome", "A Thousand Years - piano tutorial - YouTube", "left hand slowly, measure 12, 60 bpm"),
+        ("Practice", "Preview", "Canon in D.pdf", "Adagio, piano, Pachelbel"),
+        ("Applications", "Chrome", "Two-room apartment Lombok - Funda", "1,450 per month, 58 m2, available from February, contact the agent"),
+        ("Applications", "Mail", "Viewing on Saturday at 11:00", "Please bring your income statement and a copy of your employer's letter"),
+        ("Admin", "Numbers", "Invoices 2026", "wedding shoot, 850 euro, paid, VAT 21%"),
+        ("Admin", "Mail", "Contract for your wedding photos", "Attached is the signed contract. When do we pay the deposit?"),
+        ("Training plan", "Chrome", "12-week half marathon schedule", "week 5: 3 x 2 km at threshold, long run 14 km"),
+        ("L", "Chrome", "Funny piano fails compilation - YouTube", "9M views, try not to laugh"),
+        ("L", "WhatsApp", "Lisa", "haha that was the best party in years, look at this photo"),
+        ("L", "Chrome", "Formula 1 results", "Verstappen wins, standings, next race"),
+        ("N", "Mail", "Your dentist appointment", "Please confirm Tuesday 9:15 or choose another time"),
+        ("N", "Chrome", "File your income tax return", "Log in with DigiD, deadline 1 May")
+    ]
+
+    @available(macOS 26, *)
+    @Test(arguments: [false, true]) func judgesShortTasksWithAndWithoutGoals(goals: Bool) async throws {
+        #expect(JudgeStatus.current == .ready)
+        let candidates = Self.shortTasks.map { ActivityCandidate(id: UUID(), title: $0.task, goal: goals ? $0.goal : nil) }
+        func name(_ choice: ActivityChoice) -> String { choice.kind == .task ? choice.title ?? "?" : choice.kind == .leisure ? "L" : choice.kind == .newTask ? "N" : "?" }
+        var right = 0, sure = 0, sureRight = 0
+        for (expected, app, title, text) in Self.shortTaskExamples {
+            let decision = await ActivityJudge.shared.decide(ScreenText(bundleID: app, appName: app, title: title, text: text), candidates: candidates)
+            let got = name(decision.choice)
+            if got == expected { right += 1 }
+            if decision.sure { sure += 1; if got == expected { sureRight += 1 } }
+            print("[judge2 goals=\(goals)] \(got == expected ? "ok  " : "MISS") want \(expected) got \(got) sure=\(decision.sure) \(title)")
+        }
+        print("[judge2 goals=\(goals)] TOTAL right \(right)/\(Self.shortTaskExamples.count), when sure \(sureRight)/\(sure)")
+        // 13 of 18 and 5 of 5 with goals when they were added; 9 of 18 and 3 of 3 without.
+        if goals { #expect(right >= 11 && sureRight >= sure - 1) }
     }
 }

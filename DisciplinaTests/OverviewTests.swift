@@ -5,14 +5,14 @@ import Testing
 /// Builds small data sets around one fixed "now": Thursday, 24 December 2026, 15:00.
 @MainActor struct ProgressFixture {
     var calendar: Calendar = { var c = LocalDay.calendar(timeZone: TimeZone(identifier: "Europe/Kyiv")!); c.firstWeekday = 2; return c }()
-    var tasks: [TodoItem] = [], goals: [Goal] = [], milestones: [Milestone] = [], sessions: [WorkSession] = []
+    var tasks: [TodoItem] = [], goals: [Goal] = [], milestones: [Milestone] = [], sessions: [WorkSession] = [], entries: [GoalEntry] = []
     var now: Date
 
     init(_ year: Int = 2026, _ month: Int = 12, _ day: Int = 24, hour: Int = 15) {
         now = Date(timeIntervalSince1970: 0)
         now = calendar.date(from: DateComponents(year: year, month: month, day: day, hour: hour))!
     }
-    var data: ProgressData { ProgressData(tasks: tasks, goals: goals, milestones: milestones, activity: ActivitySummary(sessions: sessions), now: now, calendar: calendar) }
+    var data: ProgressData { ProgressData(tasks: tasks, goals: goals, milestones: milestones, goalEntries: Dictionary(grouping: entries, by: \.goalID), activity: ActivitySummary(sessions: sessions), now: now, calendar: calendar) }
     var today: LocalDay { data.today }
     func ago(_ days: Int, hours: Double = 0) -> Date { calendar.date(byAdding: .day, value: -days, to: now)! - hours * 3600 }
 

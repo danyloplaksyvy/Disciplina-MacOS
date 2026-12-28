@@ -22,7 +22,7 @@ struct DeletionNoticeView: View {
     }
 }
 
-private struct GoalEditorRequest: Identifiable { let id = UUID(); var goal: Goal? }
+private struct GoalEditorRequest: Identifiable { let id = UUID(); var goal: Goal?; var asNumber = false }
 private struct MilestoneEditorRequest: Identifiable { let id = UUID(); var milestone: Milestone? }
 
 struct GoalsView: View {
@@ -50,7 +50,7 @@ struct GoalsView: View {
                 if let taskID = selectedTask, let task = store.items.first(where: { $0.id == taskID }) {
                     TaskDetailsView(item: task, store: store, close: { selectedTask = nil }).id(taskID)
                 } else {
-                    GoalDetailView(goal: goal, store: store, edit: { editor = GoalEditorRequest(goal: goal) }, openTask: { selectedTask = $0 }).id(id)
+                    GoalDetailView(goal: goal, store: store, edit: { editor = GoalEditorRequest(goal: goal, asNumber: $0) }, openTask: { selectedTask = $0 }).id(id)
                 }
             } else if store.goals.isEmpty {
                 ContentUnavailableView {
@@ -76,7 +76,7 @@ struct GoalsView: View {
             }
         }.padding(24).frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading).tint(Theme.accent)
             .sheet(item: $editor) { request in
-                GoalEditorView(store: store, goal: request.goal) { selectedGoal = $0; selectedTask = nil }
+                GoalEditorView(store: store, goal: request.goal, asNumber: request.asNumber) { selectedGoal = $0; selectedTask = nil }
             }
             #if DEBUG || SEARCH_PROFILING
             .onReceive(NotificationCenter.default.publisher(for: .benchmarkOpenGoal)) { _ in
@@ -96,7 +96,7 @@ struct GoalsView: View {
                     VStack(alignment: .leading, spacing: 6) {
                         Text(goal.title).font(.headline).foregroundStyle(.primary).lineLimit(2)
                         if let day = goal.targetDay { Text("Target: \(day.formatted)").font(.caption).foregroundStyle(.secondary) }
-                        GoalProgressView(progress: store.goalProgress.progress[goal.id] ?? .init())
+                        GoalProgressView(goal: goal, store: store)
                     }
                     Spacer(minLength: 24)
                     LiveText { [store, goalID = goal.id] in store.unavailable ? "—" : DurationText.concise(store.goalTotal(goalID)) }.monospacedDigit()
@@ -107,20 +107,11 @@ struct GoalsView: View {
     }
 }
 
-struct GoalProgressView: View {
-    let progress: GoalProgressService.Progress
-    var body: some View {
-        VStack(alignment: .leading, spacing: 4) {
-            if let fraction = progress.fraction { ProgressView(value: fraction).accessibilityLabel(progress.description) }
-            Text(progress.description).font(.caption).foregroundStyle(.secondary)
-        }.accessibilityElement(children: .ignore).accessibilityLabel(progress.description)
-    }
-}
-
 struct GoalDetailView: View {
     let goal: Goal
     let store: TaskStore
-    let edit: () -> Void
+    /// Opens the editor; `true` starts it on measuring by a number.
+    let edit: (Bool) -> Void
     let openTask: (UUID) -> Void
     @State private var milestoneEditor: MilestoneEditorRequest?
     @State private var linking = false
@@ -135,12 +126,13 @@ struct GoalDetailView: View {
             VStack(alignment: .leading, spacing: 20) {
                 header
                 Divider()
-                VStack(alignment: .leading, spacing: 12) {
+                if goal.measure != nil { MeasuredProgressSection(goal: goal, store: store) } else { VStack(alignment: .leading, spacing: 12) {
                     HStack {
                         Text("Milestones").font(.title3.bold()); Spacer()
+                        Button("Measure by Number…") { edit(true) }.disabled(store.unavailable).help("Count an amount instead of milestones")
                         Button("Add Milestone") { milestoneEditor = MilestoneEditorRequest() }.disabled(store.unavailable)
                     }
-                    GoalProgressView(progress: store.goalProgress.progress[goal.id] ?? .init())
+                    GoalProgressView(goal: goal, store: store)
                     VStack(spacing: 2) {
                         dropZoneRows(milestones, zone: milestoneZone, controller: drag) { milestone in
                             VStack(spacing: 2) {
@@ -149,7 +141,7 @@ struct GoalDetailView: View {
                             }.dropRow(milestone.id, zone: milestoneZone, controller: drag)
                         }
                     }
-                }
+                } }
                 Divider()
                 VStack(alignment: .leading, spacing: 12) {
                     HStack {
@@ -201,12 +193,16 @@ struct GoalDetailView: View {
             Text(goal.status.title).font(.headline).foregroundStyle(Theme.accent)
             Text(goal.successCriteria).textSelection(.enabled)
             if let day = goal.targetDay { Text("Target: \(day.formatted)").font(.callout) }
+            if goal.weekdays != ActiveDays.everyDay {
+                Text("Active days: \(WeekdayPicker.order.filter(goal.weekdays.contains).map { Calendar.current.shortWeekdaySymbols[$0 - 1] }.joined(separator: ", "))").font(.callout)
+            }
+            if let minutes = goal.weeklyMinutes { Text("Weekly time: \(DurationText.concise(Int64(minutes) * 60_000))").font(.callout) }
             HStack {
-                Button("Edit Goal", action: edit)
+                Button("Edit Goal") { edit(false) }
                 switch goal.status {
                 case .active:
                     Button("Mark Achieved") {
-                        if milestones.contains(where: { !$0.isCompleted }) { confirmAchieve = true }
+                        if goal.measure == nil, milestones.contains(where: { !$0.isCompleted }) { confirmAchieve = true }
                         else { store.goalTransition(goal.id, .achieve) }
                     }
                 case .achieved: Button("Reopen Goal") { store.goalTransition(goal.id, .reopen) }
@@ -306,7 +302,8 @@ struct GoalDetailView: View {
             dropZoneRows(tasks, zone: zone, controller: drag) { task in
                 TaskRowView(item: task, store: store, details: { openTask(task.id) },
                             supportingText: { [store, goalID = goal.id] in
-                                "\(DurationText.concise(store.total(task.id))) task total · \(DurationText.concise(store.goalTotal(goalID, taskID: task.id))) to this goal"
+                                (task.goalAmount.flatMap { amount in goal.measure.map { "Adds \($0.amount(amount)) · " } } ?? "")
+                                + "\(DurationText.concise(store.total(task.id))) task total · \(DurationText.concise(store.goalTotal(goalID, taskID: task.id))) to this goal"
                             },
                             drag: drag, dragZone: zone)
                     .dropRow(task.id, zone: zone, controller: drag)

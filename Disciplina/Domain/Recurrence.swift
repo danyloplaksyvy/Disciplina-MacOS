@@ -46,6 +46,7 @@ struct RecurrenceSeries: Identifiable, Codable, Equatable, Sendable {
     var futureGoalID: UUID?
     var futureAppearance: TaskAppearance?
     var futureTaskType: TaskType?
+    var futureGoalAmount: Int?
     var scheduleDescription: String {
         if weekdays.sorted() == Array(1...7) { return "Every day" }
         if weekdays.sorted() == Array(2...6) { return "Weekdays" }
@@ -137,7 +138,7 @@ extension TaskSnapshot {
                   let id = series[index].pendingTaskID else { continue }
             tasks.append(TodoItem(id: id, title: series[index].title, createdAt: now, updatedAt: now,
                                   completedAt: nil, seriesID: series[index].id, scheduledDay: day, goalID: series[index].futureGoalID,
-                                  appearance: series[index].futureAppearance, taskType: series[index].futureTaskType))
+                                  appearance: series[index].futureAppearance, taskType: series[index].futureTaskType, goalAmount: series[index].futureGoalAmount))
             appendToPlan(id: id, day: today)
             series[index].currentTaskID = id
             series[index].pendingTaskID = nil; series[index].pendingDay = nil

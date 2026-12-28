@@ -51,7 +51,7 @@ final class AdviceMonitor {
     /// Nil while the data cannot be trusted.
     func data() -> ProgressData? {
         guard let store, !store.unavailable else { return nil }
-        return ProgressData(tasks: store.items, goals: store.goals, milestones: store.milestones, activity: store.activity, now: now(), calendar: calendar())
+        return ProgressData(tasks: store.items, goals: store.goals, milestones: store.milestones, goalEntries: store.goalEntries, activity: store.activity, now: now(), calendar: calendar())
     }
 
     func current(_ data: ProgressData) -> [Recommendation] { Recommendation.make(data, history: history) }

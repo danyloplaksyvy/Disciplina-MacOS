@@ -8,12 +8,14 @@ struct BackupDocument: Codable {
     var goals: [Goal]
     var milestones: [Milestone]
     var series: [RecurrenceSeries]
+    var goalEntries: [GoalEntry]
     init(snapshot: TaskSnapshot, date: Date = Date()) {
-        formatVersion = 9; goals = snapshot.goals; milestones = snapshot.milestones; series = snapshot.series; exportedAt = date; tasks = snapshot.tasks; sessions = snapshot.sessions
+        formatVersion = 10; goalEntries = snapshot.goalEntries; goals = snapshot.goals; milestones = snapshot.milestones; series = snapshot.series; exportedAt = date; tasks = snapshot.tasks; sessions = snapshot.sessions
     }
     @MainActor func validatedSnapshot() throws -> TaskSnapshot {
-        guard (1...9).contains(formatVersion) else { throw DataError.unsupportedVersion }
-        var snapshot = TaskSnapshot(tasks: tasks, sessions: sessions, series: formatVersion >= 3 ? series : [], goals: formatVersion >= 4 ? goals : [], milestones: formatVersion >= 4 ? milestones : [])
+        guard (1...10).contains(formatVersion) else { throw DataError.unsupportedVersion }
+        var snapshot = TaskSnapshot(tasks: tasks, sessions: sessions, series: formatVersion >= 3 ? series : [], goals: formatVersion >= 4 ? goals : [], milestones: formatVersion >= 4 ? milestones : [],
+                                    goalEntries: formatVersion >= 10 ? goalEntries : [])
         if formatVersion < 3 { for i in snapshot.tasks.indices { snapshot.tasks[i].seriesID = nil; snapshot.tasks[i].scheduledDay = nil } }
         if formatVersion < 4 {
             for i in snapshot.tasks.indices { snapshot.tasks[i].goalID = nil }
@@ -30,10 +32,15 @@ struct BackupDocument: Codable {
         }
         // Older formats have no manual order; tasks keep their recency order until moved.
         if formatVersion < 8 { for i in snapshot.tasks.indices { snapshot.tasks[i].listOrder = nil } }
+        if formatVersion < 10 {
+            for i in snapshot.goals.indices { snapshot.goals[i].measure = nil; snapshot.goals[i].activeDays = nil; snapshot.goals[i].weeklyMinutes = nil }
+            for i in snapshot.tasks.indices { snapshot.tasks[i].goalAmount = nil }
+            for i in snapshot.series.indices { snapshot.series[i].futureGoalAmount = nil }
+        }
         try snapshot.validate()
         return snapshot
     }
-    enum CodingKeys: String, CodingKey { case formatVersion, exportedAt, tasks, sessions, series, goals, milestones }
+    enum CodingKeys: String, CodingKey { case formatVersion, exportedAt, tasks, sessions, series, goals, milestones, goalEntries }
     init(from decoder: Decoder) throws {
         let values = try decoder.container(keyedBy: CodingKeys.self)
         formatVersion = try values.decode(Int.self, forKey: .formatVersion)
@@ -43,6 +50,7 @@ struct BackupDocument: Codable {
         goals = formatVersion >= 4 ? try values.decode([Goal].self, forKey: .goals) : []
         milestones = formatVersion >= 4 ? try values.decode([Milestone].self, forKey: .milestones) : []
         series = formatVersion >= 3 ? try values.decode([RecurrenceSeries].self, forKey: .series) : []
+        goalEntries = formatVersion >= 10 ? try values.decode([GoalEntry].self, forKey: .goalEntries) : []
     }
     static func decode(_ data: Data) throws -> BackupDocument {
         let decoder = JSONDecoder(); decoder.dateDecodingStrategy = .millisecondsSince1970
