@@ -74,6 +74,15 @@ The actions run only in a team-signed build; with the default ad-hoc signature S
 
 Disciplina ships a [Model Context Protocol](https://modelcontextprotocol.io) server inside the app, at `Disciplina.app/Contents/MacOS/disciplina-mcp`. Assistants that support MCP, such as Claude Desktop and Claude Code, can then read and plan your work: get an overview of today, list goals and tasks, create a goal with milestones, add milestones, complete milestones and tasks, add progress to number goals and habits, plan a task for today, mark tasks as work or leisure, and start or pause the timer. There are no delete tools.
 
+They can also add a task for a later day, make it repeat on chosen weekdays, and edit tasks and goals:
+
+- `add_task` takes `planned_date` (today or later) and `repeat`, such as `["mon", "thu"]`.
+- `update_task` changes a task's title, goal, planned day or repeat. `"repeat": []` stops the repeat and `"goal_id": null` removes the goal. On a completed task only the repeat can change, and the task stays completed.
+- `update_goal` changes a goal's title, success criterion, target date or status (`active`, `achieved`, `archived`).
+- Every task in a result has `repeat`, `repeat_active` and `next_date`. The next occurrence becomes a task of its own on that day, once the current one is completed.
+
+Each edit is one save: if any part of it is refused, nothing changes.
+
 The server speaks MCP over stdio and relays each call to the running app on a local Mach port; it never opens the database. If Disciplina is not running it starts it in the background, without a window. Nothing leaves the Mac except what you share with the assistant itself. Like Shortcuts, this needs a team-signed build (the port name uses the app group, which carries the team ID).
 
 Claude Code:

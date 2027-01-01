@@ -338,7 +338,7 @@ final class TimerCoordinator {
                let s = state.series.firstIndex(where: { $0.id == seriesID && $0.enabled && $0.currentTaskID == id }),
                !state.tasks[index].isCompleted {
                 if disposition == .skip {
-                    try state.schedule(seriesIndex: s, after: LocalDay(now.date, calendar: self.calendar()), calendar: self.calendar(), makeID: self.makeID)
+                    try state.schedule(seriesIndex: s, after: state.tasks[index].occurrenceDay(today: LocalDay(now.date, calendar: self.calendar())), calendar: self.calendar(), makeID: self.makeID)
                 } else { state.stopSeries(at: s, revision: self.makeID()) }
             }
             state.tasks[index].deletedAt = now.date; state.tasks[index].updatedAt = now.date
@@ -363,32 +363,58 @@ final class TimerCoordinator {
         guard failure == nil else { throw DataError.timerUnavailable }
         var state = try repository.snapshot()
         guard let index = state.tasks.firstIndex(where: { $0.id == taskID && $0.deletedAt == nil }) else { throw TaskError.notFound }
-        guard goalID == nil || state.goals.contains(where: { $0.id == goalID }) else { throw GoalError.missing }
-        if let amount { guard (1...GoalMeasure.maximum).contains(amount) else { throw GoalError.invalidAmount } }
-        let amount = state.goals.first { $0.id == goalID }?.measure?.kind == .number ? amount : nil
-        guard state.tasks[index].goalID != goalID else {
-            let before = state
-            state.setGoalAmount(amount, taskIndex: index, now: sample().date, makeID: makeID)
-            if state != before { try repository.commit(state) }
-            return
+        try commit(&state, goalChange: state.tasks[index].goalID != goalID, taskIndex: index) { state, now in
+            try state.linkGoal(goalID, amount: amount, taskIndex: index, now: now.date, makeID: self.makeID)
         }
-        let change: (inout TaskSnapshot, TimeSample) throws -> UUID? = { state, now in
-            state.tasks[index].goalID = goalID; state.tasks[index].updatedAt = now.date
-            if let seriesID = state.tasks[index].seriesID,
-               let s = state.series.firstIndex(where: { $0.id == seriesID && $0.enabled && $0.currentTaskID == taskID }) {
-                state.series[s].futureGoalID = goalID; state.series[s].revision = self.makeID()
+    }
+
+    /// Saves a change to one task. A new goal splits the task's running session, so time keeps the goal it was tracked for.
+    private func commit(_ state: inout TaskSnapshot, goalChange: Bool, taskIndex index: Int,
+                        change: (inout TaskSnapshot, TimeSample) throws -> Void) throws {
+        let taskID = state.tasks[index].id
+        if goalChange, running?.taskID == taskID {
+            try transition(&state, reason: .goalChanged) { state, now in
+                try change(&state, now)
+                let session = self.newSession(for: state.tasks[index], at: now.date)
+                state.sessions.append(session)
+                return session.id
             }
-            state.setGoalAmount(amount, taskIndex: index, now: now.date, makeID: self.makeID)
-            guard self.running?.taskID == taskID else { return nil }
-            let session = self.newSession(for: state.tasks[index], at: now.date)
-            state.sessions.append(session)
-            return session.id
-        }
-        if running?.taskID == taskID {
-            try transition(&state, reason: .goalChanged, change: change)
         } else {
-            _ = try change(&state, sample())
-            try repository.commit(state)
+            let before = state
+            try change(&state, sample())
+            guard state != before else { return }
+            try state.validate(); try repository.commit(state)
+        }
+    }
+
+    /// Applies every change of an edit in one save, so a failure leaves the task as it was.
+    /// A completed task keeps its record: only its repeat can change.
+    func updateTask(id: UUID, edit: TaskEdit) throws {
+        guard failure == nil else { throw DataError.timerUnavailable }
+        let title = try edit.title.map(TaskService.validatedTitle)
+        if let day = edit.plannedDay { _ = try day.date() }
+        var state = try repository.snapshot()
+        guard let index = state.tasks.firstIndex(where: { $0.id == id && $0.deletedAt == nil }) else { throw TaskError.notFound }
+        let item = state.tasks[index]
+        guard !item.isCompleted || (title == nil && edit.goalID == nil && edit.plannedDay == nil) else { throw TaskError.completed }
+        let goalID = edit.goalID ?? item.goalID
+        try commit(&state, goalChange: goalID != item.goalID, taskIndex: index) { state, now in
+            if let title { state.rename(taskIndex: index, title: title, now: now.date, makeID: self.makeID) }
+            if title != nil || edit.goalID != nil {
+                // An amount taken from the title, as in "120 push-ups", follows the title.
+                let fromTitle = TitleNumber.leading(state.tasks[index].title)?.value
+                let follows = goalID != item.goalID || (item.goalAmount != nil && item.goalAmount == TitleNumber.leading(item.title)?.value)
+                try state.linkGoal(goalID, amount: follows ? fromTitle : item.goalAmount, taskIndex: index, now: now.date, makeID: self.makeID)
+            }
+            if let day = edit.plannedDay { state.appendToPlan(id: id, day: day) }
+            if let weekdays = edit.weekdays {
+                let series = state.series.firstIndex { $0.id == item.seriesID && $0.enabled }
+                guard weekdays.sorted() != series.map({ state.series[$0].weekdays.sorted() }) ?? [] else { return }
+                if !item.isCompleted { state.setRepeat(taskIndex: index, weekdays: weekdays, now: now.date, makeID: self.makeID) }
+                else if let series {
+                    try state.changeSeries(at: series, weekdays: weekdays.isEmpty ? nil : weekdays, now: now.date, calendar: self.calendar(), makeID: self.makeID)
+                } else { throw TaskError.completed }
+            }
         }
     }
 
@@ -396,17 +422,7 @@ final class TimerCoordinator {
         guard failure == nil else { throw DataError.timerUnavailable }
         var state = try repository.snapshot()
         guard let t = state.tasks.firstIndex(where: { $0.id == taskID && !$0.isCompleted && $0.deletedAt == nil }) else { throw TaskError.notFound }
-        if let id = state.tasks[t].seriesID,
-           let s = state.series.firstIndex(where: { $0.id == id && $0.currentTaskID == taskID && $0.enabled }) {
-            if weekdays.isEmpty { state.stopSeries(at: s, revision: makeID()) }
-            else { state.series[s].weekdays = weekdays.sorted(); state.series[s].revision = makeID() }
-        } else if !weekdays.isEmpty {
-            state.detachTask(at: t)
-            let id = makeID()
-            state.tasks[t].seriesID = id
-            state.series.append(RecurrenceSeries(id: id, title: state.tasks[t].title, weekdays: weekdays.sorted(), currentTaskID: taskID, revision: makeID(), futureGoalID: state.tasks[t].goalID, futureAppearance: state.tasks[t].appearance, futureTaskType: state.tasks[t].taskType, futureGoalAmount: state.tasks[t].goalAmount))
-        }
-        state.tasks[t].updatedAt = sample().date
+        state.setRepeat(taskIndex: t, weekdays: weekdays, now: sample().date, makeID: makeID)
         try state.validate(); try repository.commit(state)
     }
 
@@ -414,13 +430,7 @@ final class TimerCoordinator {
         guard failure == nil else { throw DataError.timerUnavailable }
         var state = try repository.snapshot()
         guard let s = state.series.firstIndex(where: { $0.id == id && $0.enabled }) else { throw TaskError.notFound }
-        if let weekdays {
-            state.series[s].weekdays = weekdays.sorted(); state.series[s].revision = makeID()
-            if state.series[s].pendingTaskID != nil, let trigger = state.series[s].lastTriggerDay {
-                state.series[s].pendingDay = try trigger.next(weekdays: weekdays, calendar: calendar())
-                _ = state.materializeDue(now: sample().date, calendar: calendar(), makeID: makeID)
-            }
-        } else { state.stopSeries(at: s, revision: makeID()) }
+        try state.changeSeries(at: s, weekdays: weekdays, now: sample().date, calendar: calendar(), makeID: makeID)
         try state.validate(); try repository.commit(state)
     }
 

@@ -204,11 +204,12 @@ final class TaskStore {
     @discardableResult func create(title: String, goalID: UUID? = nil, calendar: Calendar = LocalDay.calendar()) -> Bool {
         addTask(title: title, goalID: goalID, calendar: calendar) != nil
     }
-    /// Creates a task planned for its creation day and returns its identifier once committed.
-    @discardableResult func addTask(title: String, goalID: UUID? = nil, type: TaskType? = nil, calendar: Calendar = LocalDay.calendar()) -> UUID? {
+    /// Creates a task planned for `day`, or its creation day, and returns its identifier once committed.
+    @discardableResult func addTask(title: String, goalID: UUID? = nil, type: TaskType? = nil, day: LocalDay? = nil, weekdays: [Int] = [],
+                                    calendar: Calendar = LocalDay.calendar()) -> UUID? {
         var id: UUID?
         let saved = mutate {
-            let created = try service.create(title: title, goalID: goalID, type: type, calendar: calendar)
+            let created = try service.create(title: title, goalID: goalID, type: type, day: day, weekdays: weekdays, calendar: calendar)
             id = created.id
             if LocalDay(created.createdAt, calendar: calendar) != today || groupingCalendar.timeZone != calendar.timeZone {
                 groupingDate = created.createdAt
@@ -400,6 +401,17 @@ final class TaskStore {
     func currentSeries(for item: TodoItem) -> RecurrenceSeries? {
         series.first { $0.id == item.seriesID && $0.enabled && $0.currentTaskID == item.id }
     }
+    /// The day of a series' next task: already scheduled once its current task is done,
+    /// otherwise the day that follows if that task is done on time.
+    func nextDay(of series: RecurrenceSeries, today: LocalDay, calendar: Calendar) -> LocalDay? {
+        guard series.enabled else { return nil }
+        if let day = series.pendingDay { return day }
+        guard let current = items.first(where: { $0.id == series.currentTaskID }) else { return nil }
+        return try? current.occurrenceDay(today: today).next(weekdays: series.weekdays, calendar: calendar)
+    }
+    /// Applies an edit in one save.
+    @discardableResult func updateTask(_ id: UUID, _ edit: TaskEdit) -> Bool { mutate { try timer.updateTask(id: id, edit: edit) } }
+    @discardableResult func updateGoal(_ id: UUID, _ edit: GoalService.Edit) -> Bool { mutate { try goalService.update(id, edit) } }
     @discardableResult func setRepeat(_ id: UUID, weekdays: [Int]) -> Bool {
         mutate { try timer.setRepeat(taskID: id, weekdays: weekdays) }
     }

@@ -57,6 +57,12 @@ struct RecurrenceSeries: Identifiable, Codable, Equatable, Sendable {
 
 enum RecurringDeletion { case skip, stop }
 
+extension TodoItem {
+    /// The day a repeating task stands for when it is done today. One planned for a later day keeps
+    /// that day, so finishing it early does not schedule the same day again.
+    func occurrenceDay(today: LocalDay) -> LocalDay { max(today, plannedDay ?? today) }
+}
+
 extension TaskSnapshot {
     @MainActor func validateRecurrence() throws {
         guard Set(series.map(\.id)).count == series.count else { throw DataError.invalidSnapshot }
@@ -100,6 +106,30 @@ extension TaskSnapshot {
         series[index].pendingDay = nil; series[index].revision = revision
     }
 
+    /// Repeats an unfinished task on these weekdays; an empty list stops its series.
+    mutating func setRepeat(taskIndex t: Int, weekdays: [Int], now: Date, makeID: () -> UUID) {
+        if let s = series.firstIndex(where: { $0.id == tasks[t].seriesID && $0.currentTaskID == tasks[t].id && $0.enabled }) {
+            if weekdays.isEmpty { stopSeries(at: s, revision: makeID()) }
+            else { series[s].weekdays = weekdays.sorted(); series[s].revision = makeID() }
+        } else if !weekdays.isEmpty {
+            detachTask(at: t)
+            let id = makeID()
+            tasks[t].seriesID = id
+            series.append(RecurrenceSeries(id: id, title: tasks[t].title, weekdays: weekdays.sorted(), currentTaskID: tasks[t].id, revision: makeID(), futureGoalID: tasks[t].goalID, futureAppearance: tasks[t].appearance, futureTaskType: tasks[t].taskType, futureGoalAmount: tasks[t].goalAmount))
+        }
+        tasks[t].updatedAt = now
+    }
+
+    /// Changes or, with nil, stops a series without touching its tasks. A changed schedule can be due already.
+    mutating func changeSeries(at s: Int, weekdays: [Int]?, now: Date, calendar: Calendar, makeID: () -> UUID) throws {
+        guard let weekdays else { stopSeries(at: s, revision: makeID()); return }
+        series[s].weekdays = weekdays.sorted(); series[s].revision = makeID()
+        if series[s].pendingTaskID != nil, let trigger = series[s].lastTriggerDay {
+            series[s].pendingDay = try trigger.next(weekdays: weekdays, calendar: calendar)
+            _ = materializeDue(now: now, calendar: calendar, makeID: makeID)
+        }
+    }
+
     mutating func schedule(seriesIndex: Int, after day: LocalDay, calendar: Calendar, makeID: () -> UUID) throws {
         series[seriesIndex].lastTriggerDay = day
         series[seriesIndex].pendingDay = try day.next(weekdays: series[seriesIndex].weekdays, calendar: calendar)
@@ -114,7 +144,7 @@ extension TaskSnapshot {
             return
         }
         if status == .completed {
-            try schedule(seriesIndex: index, after: LocalDay(now, calendar: calendar), calendar: calendar, makeID: makeID)
+            try schedule(seriesIndex: index, after: tasks[taskIndex].occurrenceDay(today: LocalDay(now, calendar: calendar)), calendar: calendar, makeID: makeID)
         } else {
             series[index].pendingDay = nil; series[index].pendingTaskID = nil
             series[index].lastTriggerDay = nil; series[index].revision = makeID()
