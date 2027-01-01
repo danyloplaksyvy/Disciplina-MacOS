@@ -12,6 +12,8 @@ struct AutomationTools {
     /// Resolves the store when a call arrives, so a call during launch can wait for it to load.
     let store: @MainActor () throws -> TaskStore
     var calendar = LocalDay.calendar()
+    var now: @MainActor () -> Date = { Date() }
+    private var today: LocalDay { LocalDay(now(), calendar: calendar) }
 
     func call(_ name: String, _ arguments: [String: Any]) throws -> [String: Any] {
         let store = try store()
@@ -20,7 +22,7 @@ struct AutomationTools {
         case "get_overview":
             let running = store.timer.runningTaskID.flatMap { id in store.items.first { $0.id == id } }
             return [
-                "today": dayString(LocalDay(Date(), calendar: calendar)),
+                "today": dayString(today),
                 "today_tasks": store.dailyPlan.today.map { task($0, store) },
                 "today_completed": store.dailyPlan.completed.map { task($0, store) },
                 "running_timer": running.map { task($0, store) } ?? NSNull(),
@@ -45,6 +47,21 @@ struct AutomationTools {
                 throw failure(store, "Disciplina could not save the goal.")
             }
             return ["goal": goal(try existingGoal(id, store), store)]
+        case "update_goal":
+            let value = try existingGoal(try args.id("goal_id"), store)
+            var edit = GoalService.Edit()
+            if args.has("title") { edit.title = try args.string("title") }
+            if args.has("success_criterion") { edit.criteria = try args.string("success_criterion") }
+            if args.has("target_date") { edit.targetDay = .some(try args.day("target_date", calendar)) }
+            if args.has("status") {
+                _ = try args.string("status")
+                edit.status = try args.choice("status", Automation.goalStatuses).flatMap(GoalStatus.init(rawValue:))
+            }
+            guard args.hasAny("title", "success_criterion", "target_date", "status") else {
+                throw AutomationError("Give at least one of: title, success_criterion, target_date, status.")
+            }
+            guard store.updateGoal(value.id, edit) else { throw failure(store, "Disciplina could not save the goal.") }
+            return ["goal": goal(try existingGoal(value.id, store), store)]
         case "add_milestones":
             let id = try args.id("goal_id")
             _ = try existingGoal(id, store)
@@ -100,10 +117,38 @@ struct AutomationTools {
             if let goalID { _ = try existingGoal(goalID, store) }
             // "unclassified" has no TaskType, so it maps to nil.
             let type = try args.choice("type", Automation.taskTypes).flatMap(TaskType.init(rawValue:))
-            guard let id = store.addTask(title: try args.string("title"), goalID: goalID, type: type, calendar: calendar) else {
+            let title = try args.string("title"), day = try plannedDay(args), weekdays = try args.weekdays("repeat")
+            guard let id = store.addTask(title: title, goalID: goalID, type: type, day: day, weekdays: weekdays ?? [], calendar: calendar) else {
                 throw failure(store, "Disciplina could not save the task.")
             }
             return ["task": task(try existingTask(id, store), store)]
+        case "update_task":
+            let item = try existingTask(try args.id("task_id"), store)
+            guard args.hasAny("title", "goal_id", "planned_date", "repeat") else {
+                throw AutomationError("Give at least one of: title, goal_id, planned_date, repeat.")
+            }
+            var edit = TaskEdit()
+            if args.has("title") { edit.title = try args.string("title") }
+            if args.has("goal_id") {
+                let goalID = try args.optionalID("goal_id")
+                if let goalID { _ = try existingGoal(goalID, store) }
+                edit.goalID = .some(goalID)
+            }
+            if args.has("planned_date") {
+                guard let day = try plannedDay(args) else { throw AutomationError("“planned_date” must be a date in YYYY-MM-DD form.") }
+                edit.plannedDay = day
+            }
+            if args.has("repeat") { edit.weekdays = try args.weekdays("repeat") ?? [] }
+            if item.isCompleted {
+                guard !args.hasAny("title", "goal_id", "planned_date") else {
+                    throw AutomationError("“\(item.title)” is completed, so only its repeat can change. Reopen it, or add a new task.")
+                }
+                guard edit.weekdays?.isEmpty != false || store.series.contains(where: { $0.id == item.seriesID && $0.enabled }) else {
+                    throw AutomationError("“\(item.title)” is completed and no longer repeats. Use add_task with “repeat” for a new repeating task.")
+                }
+            }
+            guard store.updateTask(item.id, edit) else { throw failure(store, "Disciplina could not save the task.") }
+            return ["task": task(try existingTask(item.id, store), store)]
         case "set_task_type":
             let item = try existingTask(try args.id("task_id"), store)
             guard let type = try args.choice("type", Automation.taskTypes) else { throw AutomationError("“type” is required.") }
@@ -155,6 +200,10 @@ struct AutomationTools {
         }
         if let amount = item.goalAmount { result["goal_amount"] = amount }
         if let day = item.plannedDay { result["planned_date"] = dayString(day) }
+        let series = item.seriesID.flatMap { id in store.series.first { $0.id == id } }
+        result["repeat"] = series.map { series in Automation.weekdays.filter { series.weekdays.contains($0.number) }.map(\.name) } ?? NSNull()
+        result["repeat_active"] = series?.enabled ?? false
+        result["next_date"] = series.flatMap { store.nextDay(of: $0, today: today, calendar: calendar) }.map(dayString) ?? NSNull()
         return result
     }
 
@@ -187,6 +236,12 @@ struct AutomationTools {
 
     private func dayString(_ day: LocalDay) -> String { String(format: "%04d-%02d-%02d", day.year, day.month, day.day) }
 
+    private func plannedDay(_ args: Arguments) throws -> LocalDay? {
+        guard let day = try args.day("planned_date", calendar) else { return nil }
+        guard day >= today else { throw AutomationError("“planned_date” must be today (\(dayString(today))) or later.") }
+        return day
+    }
+
     private func existingTask(_ id: UUID, _ store: TaskStore) throws -> TodoItem {
         guard let item = store.items.first(where: { $0.id == id }) else {
             throw AutomationError("No task has that id. Call list_tasks for current ids.")
@@ -209,6 +264,10 @@ struct AutomationTools {
 /// Typed access to a call's JSON arguments, with messages an assistant can act on.
 private struct Arguments {
     let values: [String: Any]
+
+    /// Whether the call names the argument at all. A null counts: updates use it to clear a field.
+    func has(_ key: String) -> Bool { values[key] != nil }
+    func hasAny(_ keys: String...) -> Bool { keys.contains(where: has) }
 
     func optionalString(_ key: String) throws -> String? {
         guard let value = values[key], !(value is NSNull) else { return nil }
@@ -253,6 +312,18 @@ private struct Arguments {
         guard let value = try optionalString(key) else { return nil }
         guard allowed.contains(value) else { throw AutomationError("“\(key)” must be one of: \(allowed.joined(separator: ", ")).") }
         return value
+    }
+    /// Calendar weekday numbers, each once. An empty list means no repeat.
+    func weekdays(_ key: String) throws -> [Int]? {
+        try strings(key).map { names in
+            let numbers = try names.map { name in
+                guard let day = Automation.weekdays.first(where: { $0.name == name.lowercased() }) else {
+                    throw AutomationError("“\(name)” is not a weekday. “\(key)” takes: \(Automation.weekdays.map(\.name).joined(separator: ", ")).")
+                }
+                return day.number
+            }
+            return Set(numbers).sorted()
+        }
     }
     func day(_ key: String, _ calendar: Calendar) throws -> LocalDay? {
         guard let text = try optionalString(key), !text.isEmpty else { return nil }

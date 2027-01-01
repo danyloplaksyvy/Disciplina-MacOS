@@ -23,6 +23,9 @@ enum Automation {
     }
 
     static let taskTypes = ["work", "leisure", "unclassified"]
+    static let goalStatuses = ["active", "achieved", "archived"]
+    /// Weekday names in calls and results, with their calendar numbers.
+    static let weekdays: [(name: String, number: Int)] = [("mon", 2), ("tue", 3), ("wed", 4), ("thu", 5), ("fri", 6), ("sat", 7), ("sun", 1)]
 
     static var tools: [Tool] {
         [
@@ -31,7 +34,7 @@ enum Automation {
                  input: object([:]), readOnly: true, idempotent: true),
             Tool(name: "list_goals", title: "List Goals",
                  description: "Goals with their success criterion, target date, progress and tracked time. `measured_by` says whether a goal counts milestones, a number (see `progress`) or habit days.",
-                 input: object(["status": enumeration(["active", "achieved", "archived", "all"], "Which goals to list. Default: active.")]),
+                 input: object(["status": enumeration(goalStatuses + ["all"], "Which goals to list. Default: active.")]),
                  readOnly: true, idempotent: true),
             Tool(name: "get_goal", title: "Get Goal",
                  description: "One goal with its milestones (ids, titles, completion) and its linked tasks.",
@@ -39,11 +42,20 @@ enum Automation {
             Tool(name: "create_goal", title: "Create Goal",
                  description: "Creates a goal and its milestones in one save: if any milestone is invalid, nothing is created. Milestones keep the given order.",
                  input: object([
-                    "title": string("Short goal title, up to 200 characters."),
+                    "title": string("Short goal title, up to 120 characters."),
                     "success_criterion": string("How the user will know the goal is achieved."),
                     "target_date": string("Optional target date, YYYY-MM-DD."),
                     "milestones": array(of: string("A milestone title, up to 200 characters."), "Milestones in order. Optional."),
                  ], required: ["title", "success_criterion"])),
+            Tool(name: "update_goal", title: "Update Goal",
+                 description: "Edits a goal, or marks it achieved, archived or active again. Only the fields you send change, in one save. Tasks linked to the goal stay as they are, so a repeating task keeps repeating: stop it with update_task if the user wants that.",
+                 input: object([
+                    "goal_id": string("The goal's id."),
+                    "title": string("New title, up to 120 characters."),
+                    "success_criterion": string("New success criterion, up to 500 characters."),
+                    "target_date": nullable(string("New target date, YYYY-MM-DD, or null to remove it. Not for number goals that start again each week or month.")),
+                    "status": enumeration(goalStatuses, "achieved when the user reached it, archived to put it away, active to bring it back."),
+                 ], required: ["goal_id"]), idempotent: true),
             Tool(name: "add_milestones", title: "Add Milestones",
                  description: "Adds milestones after a goal's existing ones, in one save.",
                  input: object([
@@ -64,7 +76,7 @@ enum Automation {
                     "date": string("The day it was done, YYYY-MM-DD, today or earlier. Default: today."),
                  ], required: ["goal_id"])),
             Tool(name: "list_tasks", title: "List Tasks",
-                 description: "Tasks with status, type (work or leisure), goal, planned date and tracked time. Unfinished tasks come first.",
+                 description: "Tasks with status, type (work or leisure), goal, planned date, repeat and tracked time. Unfinished tasks come first. `repeat` lists the weekdays a task repeats on, or is null; `repeat_active` is false once the repeat was stopped. `next_date` is the day of the occurrence after this one: it appears as a task of its own on that day, once the current one is completed.",
                  input: object([
                     "filter": enumeration(["today", "unfinished", "completed", "all"], "Which tasks. Default: unfinished."),
                     "search": string("Only tasks whose title contains this text."),
@@ -73,12 +85,23 @@ enum Automation {
                     "limit": ["type": "integer", "minimum": 1, "maximum": 200, "description": "Most tasks to return. Default: 50."],
                  ]), readOnly: true, idempotent: true),
             Tool(name: "add_task", title: "Add Task",
-                 description: "Adds a task to today's plan, optionally linked to a goal. In a number goal, a number at the start of the title, as in \"120 push-ups\", becomes what completing the task adds.",
+                 description: "Adds a task planned for today or a later day, optionally repeating and linked to a goal. A repeating task starts on `planned_date`, and completing it schedules the next one on the next repeat day. In a number goal, a number at the start of the title, as in \"120 push-ups\", becomes what completing the task adds.",
                  input: object([
                     "title": string("Task title, up to 200 characters."),
                     "goal_id": string("Optional goal to link the task to."),
                     "type": enumeration(taskTypes, "Work or leisure, when the user says or it is clear. Default: unclassified."),
+                    "planned_date": string("The day to do it, or the first day of a repeating task, YYYY-MM-DD, today or later. Default: today."),
+                    "repeat": weekdayList("Weekdays to repeat on, as in [\"mon\", \"thu\"]. All seven means every day. Leave out for a one-time task."),
                  ], required: ["title"])),
+            Tool(name: "update_task", title: "Update Task",
+                 description: "Edits a task: its title, goal, planned day or repeat. Only the fields you send change, in one save. On a completed task only `repeat` can change, and it stays completed. To replace a repeating task, stop its repeat here, then use add_task for the new one. Changes to a repeating task also apply to its next occurrences.",
+                 input: object([
+                    "task_id": string("The task's id."),
+                    "title": string("New title, up to 200 characters. In a number goal, a `goal_amount` that came from the title follows it."),
+                    "goal_id": nullable(string("Goal to link the task to, or null to remove its goal.")),
+                    "planned_date": string("New planned day, YYYY-MM-DD, today or later."),
+                    "repeat": nullable(weekdayList("Weekdays to repeat on, replacing the current ones. An empty list or null stops the repeat.")),
+                 ], required: ["task_id"]), idempotent: true),
             Tool(name: "set_task_type", title: "Set Task Type",
                  description: "Classifies a task as work or leisure, or clears its type. The Activity summary splits tracked time by type. For a repeating task, future occurrences get the type too.",
                  input: object([
@@ -107,7 +130,7 @@ enum Automation {
         Disciplina is the user's local task, goal and time tracker. Everything stays on this Mac.
         Call get_overview first: it returns today's plan, the running timer and active goals with ids. \
         Dates are YYYY-MM-DD in the user's time zone. Goals have a success criterion and are \
-        measured by ordered milestones, a number or habit days; tasks can link to a goal, are planned for a day and can be work or leisure. Before creating several \
+        measured by ordered milestones, a number or habit days; tasks can link to a goal, are planned for a day, can repeat on weekdays and can be work or leisure. Before creating several \
         goals or many tasks at once, show the user what you will add and ask.
         """
 
@@ -118,6 +141,12 @@ enum Automation {
     private static func boolean(_ description: String) -> [String: Any] { ["type": "boolean", "description": description] }
     private static func enumeration(_ values: [String], _ description: String) -> [String: Any] {
         ["type": "string", "enum": values, "description": description]
+    }
+    private static func nullable(_ schema: [String: Any]) -> [String: Any] {
+        schema.merging(["type": [schema["type"] as? String ?? "string", "null"]]) { $1 }
+    }
+    private static func weekdayList(_ description: String) -> [String: Any] {
+        array(of: ["type": "string", "enum": weekdays.map(\.name)], description)
     }
     private static func array(of item: [String: Any], _ description: String) -> [String: Any] {
         ["type": "array", "items": item, "description": description]

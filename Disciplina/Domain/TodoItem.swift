@@ -46,12 +46,13 @@ struct TodoItem: Identifiable, Equatable, Codable, Sendable {
 }
 
 enum TaskError: LocalizedError, Equatable {
-    case emptyTitle, multilineTitle, titleTooLong, notFound
+    case emptyTitle, multilineTitle, titleTooLong, notFound, completed
     var errorDescription: String? {
         switch self {
         case .emptyTitle: "Enter a task title."
         case .multilineTitle: "Use a single line for your task."
         case .titleTooLong: "Keep task titles to 200 characters or fewer."
+        case .completed: "This task is completed, so only its repeat can change."
         case .notFound: "This task no longer exists. Refresh the list and try again."
         }
     }

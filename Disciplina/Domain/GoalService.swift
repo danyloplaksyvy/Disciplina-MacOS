@@ -191,22 +191,53 @@ final class GoalService {
     }
     enum Lifecycle { case achieve, reopen, archive, restore }
     func transition(_ id: UUID, _ action: Lifecycle) throws {
+        try change(id) { state, index, date in Self.apply(action, to: &state.goals[index], date: date) }
+    }
+    private static func apply(_ action: Lifecycle, to goal: inout Goal, date: Date) {
+        switch action {
+        case .achieve:
+            guard goal.status == .active else { return }
+            goal.status = .achieved; goal.achievedAt = date
+        case .reopen:
+            guard goal.status == .achieved else { return }
+            goal.status = .active; goal.achievedAt = nil
+        case .archive:
+            guard goal.status != .archived else { return }
+            goal.statusBeforeArchive = goal.status
+            goal.status = .archived; goal.archivedAt = date
+        case .restore:
+            guard goal.status == .archived, let prior = goal.statusBeforeArchive else { return }
+            goal.status = prior; goal.statusBeforeArchive = nil; goal.archivedAt = nil
+        }
+    }
+    /// Changes to one goal, saved together. Nil fields stay as they are.
+    struct Edit {
+        var title: String?
+        var criteria: String?
+        /// `.some(nil)` removes the date.
+        var targetDay: LocalDay??
+        var status: GoalStatus?
+    }
+    func update(_ id: UUID, _ edit: Edit) throws {
+        let title = try edit.title.map(Self.title), criteria = try edit.criteria.map(Self.criteria)
+        if let day = edit.targetDay ?? nil { _ = try day.date() }
         try change(id) { state, index, date in
-            switch action {
-            case .achieve:
-                guard state.goals[index].status == .active else { return }
-                state.goals[index].status = .achieved; state.goals[index].achievedAt = date
-            case .reopen:
-                guard state.goals[index].status == .achieved else { return }
-                state.goals[index].status = .active; state.goals[index].achievedAt = nil
-            case .archive:
-                guard state.goals[index].status != .archived else { return }
-                state.goals[index].statusBeforeArchive = state.goals[index].status
-                state.goals[index].status = .archived; state.goals[index].archivedAt = date
-            case .restore:
-                guard state.goals[index].status == .archived, let prior = state.goals[index].statusBeforeArchive else { return }
-                state.goals[index].status = prior; state.goals[index].statusBeforeArchive = nil; state.goals[index].archivedAt = nil
+            var goal = state.goals[index]
+            if let title { goal.title = title }
+            if let criteria { goal.successCriteria = criteria }
+            if let day = edit.targetDay {
+                guard day == nil || goal.measure?.isRepeating != true else { throw GoalError.repeatingTarget }
+                goal.targetDay = day
             }
+            let actions: [Lifecycle] = switch edit.status {
+            case .active: [.restore, .reopen]
+            case .achieved: [.restore, .achieve]
+            case .archived: [.archive]
+            case nil: []
+            }
+            // Restoring a goal that is not archived, or reopening an active one, does nothing.
+            for action in actions where goal.status != edit.status { Self.apply(action, to: &goal, date: date) }
+            state.goals[index] = goal
         }
     }
     private func change(_ id: UUID, action: (inout TaskSnapshot, Int, Date) throws -> Void) throws {

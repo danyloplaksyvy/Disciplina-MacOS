@@ -36,7 +36,7 @@ struct Milestone: Identifiable, Equatable, Codable, Sendable {
 }
 
 enum GoalError: LocalizedError {
-    case invalidTitle, invalidCriteria, invalidMilestone, invalidTarget, invalidUnit, invalidWeekdays, invalidWeeklyTime, invalidAmount, futureDay, missing
+    case invalidTitle, invalidCriteria, invalidMilestone, invalidTarget, invalidUnit, invalidWeekdays, invalidWeeklyTime, invalidAmount, futureDay, repeatingTarget, missing
     var errorDescription: String? {
         switch self {
         case .invalidTitle: "Enter a single-line goal title of 1–120 characters."
@@ -48,6 +48,7 @@ enum GoalError: LocalizedError {
         case .invalidWeeklyTime: "Enter weekly hours from 1 to 168."
         case .invalidAmount: "Enter a whole amount from 1 to 1,000,000,000."
         case .futureDay: "Choose today or an earlier day."
+        case .repeatingTarget: "This goal starts again each week or month, so it has no target date."
         case .missing: "This goal or milestone is no longer available. Reload and try again."
         }
     }
